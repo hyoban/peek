@@ -1631,6 +1631,7 @@ func Run(args []string) {
 	// versions in a window of native UI.
 	mygo.Use(native.Plugin)
 	p := newProjects()
+	useAppearance(p.prefs().Appearance) // from the first window
 	// The icons load while the app starts, ready by its first window.
 	icons := make(chan struct{})
 	go func() {

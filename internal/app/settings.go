@@ -23,10 +23,11 @@ import (
 // settings.json in the app's folder keeps.
 type settings struct {
 	// General.
-	MenuBar      bool `json:"showInMenuBar"`
-	HideInactive bool `json:"hideWhenInactive"`
-	Reopen       bool `json:"reopenRepositories"` // at launch, else the welcome window
-	Notify       bool `json:"notifications"`
+	Appearance   string `json:"appearance"` // "light" or "dark", "" for the system's
+	MenuBar      bool   `json:"showInMenuBar"`
+	HideInactive bool   `json:"hideWhenInactive"`
+	Reopen       bool   `json:"reopenRepositories"` // at launch, else the welcome window
+	Notify       bool   `json:"notifications"`
 	// Navigation.
 	NestFiles bool `json:"nestRelatedFiles"`
 	FoldKinds bool `json:"foldTestsDocsGenerated"` // tests, docs and generated files start viewed
@@ -109,6 +110,9 @@ func readSettings(dir string) settings {
 	if _, ok := codeThemes[s.CodeTheme]; !ok {
 		s.CodeTheme = defaultSettings.CodeTheme
 	}
+	if !slices.Contains(appearances, s.Appearance) {
+		s.Appearance = defaultSettings.Appearance
+	}
 	if s.ReviewBlocking < 0 || s.ReviewBlocking >= len(reviewChoices) {
 		s.ReviewBlocking = defaultSettings.ReviewBlocking
 	}
@@ -176,6 +180,9 @@ func (p *projects) setPrefs(s settings) {
 	if s.MenuBar != old.MenuBar {
 		p.showMenuBar(s.MenuBar)
 	}
+	if s.Appearance != old.Appearance && !p.inline {
+		useAppearance(s.Appearance)
+	}
 	for _, a := range p.apps {
 		if s.NestFiles != old.NestFiles {
 			a.filesFor = -1 // listed again, as the files show
@@ -212,6 +219,23 @@ func (p *projects) setPrefs(s settings) {
 	}
 }
 
+// appearances are the settings' appearances, as appearanceChoices
+// names them: the system's, light and dark.
+var appearances = []string{"", "light", "dark"}
+
+// useAppearance shows the app light or dark as the user chose, or as the
+// system is, as Xcode's and Mail's own choice of appearance does.
+func useAppearance(appearance string) {
+	source := mygo.ThemeSystem
+	switch appearance {
+	case "light":
+		source = mygo.ThemeLight
+	case "dark":
+		source = mygo.ThemeDark
+	}
+	mygo.Theme.SetSource(source)
+}
+
 // fetchAllowed reports whether remotes may be fetched in the background:
 // as the user chose, and as the network allows (networkAllows), metered
 // connections too where the user chose so.
@@ -239,6 +263,7 @@ type settingsWindow struct {
 	// (takeSettings), and launch, layout and fetch the pop-up buttons'.
 	shown                 settings
 	launch, layout, fetch string
+	appearance            string
 	font, size, reviews   string
 	codeTheme             string
 	// fonts are the monospaced families installed, read as the window
@@ -266,9 +291,10 @@ var settingsTabs = []settingsTab{
 // The pop-up buttons' choices: reviewChoices by the lowest priority
 // failing a review.
 var (
-	launchChoices = []string{"Reopen Repositories", "Show Welcome Window"}
-	layoutChoices = []string{"Unified", "Side by Side"}
-	reviewChoices = []string{"Fail on P0 Findings", "Fail on P0–P1 Findings", "Fail on P0–P2 Findings", "Fail on Any Finding"}
+	appearanceChoices = []string{"System", "Light", "Dark"}
+	launchChoices     = []string{"Reopen Repositories", "Show Welcome Window"}
+	layoutChoices     = []string{"Unified", "Side by Side"}
+	reviewChoices     = []string{"Fail on P0 Findings", "Fail on P0–P1 Findings", "Fail on P0–P2 Findings", "Fail on Any Finding"}
 )
 
 // defaultFont names the code's font where the user chose none.
@@ -318,6 +344,7 @@ func (p *projects) showSettings() {
 	if s.SideBySide {
 		w.layout = layoutChoices[1]
 	}
+	w.appearance = appearanceChoices[slices.Index(appearances, s.Appearance)]
 	w.font, w.size, w.reviews = cmp.Or(s.CodeFont, defaultFont), sizeLabel(s.CodeSize), reviewChoices[s.ReviewBlocking]
 	w.codeTheme = cmp.Or(s.CodeTheme, codeThemeChoices[0].name)
 	w.login = mygo.App.OpenAtLogin()
@@ -366,6 +393,9 @@ func (p *projects) setOpenAtLogin(open bool) {
 func (p *projects) takeSettings() {
 	w := p.settings
 	s := w.shown
+	if i := slices.Index(appearanceChoices, w.appearance); i >= 0 {
+		s.Appearance = appearances[i]
+	}
 	s.Reopen = w.launch == launchChoices[0]
 	s.SideBySide = w.layout == layoutChoices[1]
 	for _, m := range fetchMinutes {
@@ -471,6 +501,10 @@ func settingsSection(c *ui.Context) {
 func (p *projects) generalSettings(c *ui.Context) {
 	w := p.settings
 	s := &w.shown
+	settingsField(c, "Appearance", func() {
+		ui.NativePopUpButton(c.Key("appearance"), &w.appearance, appearanceChoices).Width(220)
+	}).Description("System follows the appearance chosen in System Settings.")
+	settingsSection(c)
 	settingsField(c, "At Launch", func() {
 		ui.NativePopUpButton(c.Key("launch"), &w.launch, launchChoices).Width(220)
 	}).Description("A repository opened from Terminal or Finder opens either way.")
@@ -524,7 +558,7 @@ func (p *projects) textEditingSettings(c *ui.Context) {
 			names = append(names, ch.name)
 		}
 		ui.NativePopUpButton(c.Key("codeTheme"), &w.codeTheme, names).Width(220)
-	}).Description("The colors of code, light or dark as the system’s appearance is.")
+	}).Description("The colors of code, light or dark as Peek’s appearance is.")
 	settingsSection(c)
 	settingsField(c, "Diff Layout", func() {
 		ui.NativePopUpButton(c.Key("layout"), &w.layout, layoutChoices).Width(220)

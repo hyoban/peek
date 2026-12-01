@@ -29,6 +29,24 @@ func TestSettingsFromTheChoicesOfBefore(t *testing.T) {
 	}
 }
 
+func TestAppearanceAsChosen(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, settingsFile), []byte(`{"appearance": "sepia"}`), 0o644)
+	if s := readSettings(dir); s.Appearance != "" {
+		t.Errorf("appearance %q, want the system's for one not offered", s.Appearance)
+	}
+	os.WriteFile(filepath.Join(dir, settingsFile), []byte(`{"appearance": "dark"}`), 0o644)
+	if s := readSettings(dir); s.Appearance != "dark" {
+		t.Errorf("appearance %q, want dark", s.Appearance)
+	}
+	p := &projects{apps: map[string]*app{}, inline: true}
+	p.settings = &settingsWindow{shown: p.prefs(), appearance: "Light"}
+	p.takeSettings()
+	if got := p.prefs().Appearance; got != "light" {
+		t.Errorf("appearance %q chosen Light, want light", got)
+	}
+}
+
 func TestSettingsKept(t *testing.T) {
 	dir := t.TempDir()
 	p := &projects{apps: map[string]*app{}, inline: true, dir: dir}
