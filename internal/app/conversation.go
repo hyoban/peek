@@ -5,6 +5,7 @@ import (
 	"crypto/sha1"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -45,6 +46,9 @@ type turn struct {
 }
 
 func (t *turn) done() bool { return t.Answer != "" || t.Review != nil || t.Err != "" }
+
+// written is the answer as far as Codex wrote it.
+func (t *turn) written() string { return cmp.Or(t.Answer, t.partial) }
 
 // The sidebar's navigators, as Xcode's: the files, and the conversations
 // with Codex.
@@ -313,11 +317,19 @@ const transcriptWidth = 720
 
 // conversationPane is the conversation in place of the diffs, as Xcode
 // shows one in its editor: the requests and Codex's answers in a column
-// to read, and under them, floating, the field to follow up with.
+// to read, and under them, floating, the field to follow up with. It
+// shows its end, and keeps it in view as the answer grows until the user
+// scrolls up to read, and again once they scroll back or ask more.
 func (a *app) conversationPane(conv *conversation) {
 	scope := on(a, func() string { return conv.Scope })
+	scroll := ui.NewScrollState()
+	ui.Watch(on(a, func() int { return len(conv.Turns) }), func(n, was int) {
+		if was > 0 && n > was {
+			scroll.ScrollTo(0, math.MaxFloat32, ui.Smooth)
+		}
+	})
 	jumpBar(on(a, func() string { return conv.Title }), noPage, func() { mutedDetail(scope) }, func() {
-		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).FollowEnd().TrackScroll(scroll).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(sp(6), sp(6), sp(4), sp(6))).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MaxWidth(transcriptWidth), s.Gap(sp(6))).Children(func() {
 					ui.For(on(a, func() []*turn { return slices.Clone(conv.Turns) }), func(tn *turn) *turn { return tn }, func(tn *turn) {
@@ -338,11 +350,12 @@ func (a *app) turnView(conv *conversation, tn *turn) {
 			ui.Text(tn.Request).Selectable()
 		})
 	})
+	// One view of the answer, as it streams and once it is done, for its
+	// last words to come in as the others did.
+	ui.Show(on(a, func() bool { return tn.written() != "" }), func() { a.answerView(tn) })
 	a.when(tn.done, func() { a.answered(conv, tn) }, func() {
-		// What Codex wrote so far, as it streams, over what it does now.
-		partial := on(a, func() string { return tn.partial })
-		ui.Show(func() bool { return partial() != "" }, func() { a.answerView(partial) })
-		stage := ui.Row().Style(s.Gap(sp(2)), s.Align(s.Center)).Children(func() {
+		// What Codex does now, under what it wrote so far.
+		ui.Row().Style(s.Gap(sp(2)), s.Align(s.Center)).Children(func() {
 			ui.Spinner().Style(s.Width(12), s.Height(12))
 			ui.Text(on(a, func() string {
 				phase := a.answer.phase
@@ -352,22 +365,14 @@ func (a *app) turnView(conv *conversation, tn *turn) {
 				return cmp.Or(phase, "Thinking…")
 			})).Style(s.TextColor(s.Palette.TextMuted))
 		})
-		// The transcript follows the answer as it grows, gliding as it
-		// comes.
-		ui.Watch(func() int { return len(partial()) }, func(_, _ int) {
-			stage.ScrollIntoView(ui.ScrollIntoViewOptions{Animation: &ui.Smooth})
-		})
 	})
 }
 
-// answered is what Codex answered a request with, and what it offers to
-// do with it.
+// answered is what follows an answer once it is done: the review it came
+// as, what went wrong, and what it offers to do with it.
 func (a *app) answered(conv *conversation, tn *turn) {
-	switch {
-	case tn.Review != nil:
+	if tn.Review != nil {
 		reviewView(tn.Review)
-	case tn.Answer != "":
-		a.answerView(func() string { return tn.Answer })
 	}
 	// An error after what Codex wrote before it, if anything.
 	if tn.Err != "" {
@@ -391,8 +396,9 @@ func (a *app) answered(conv *conversation, tn *turn) {
 
 // answerView is an answer of Codex's in its conversation, as its
 // Markdown reads: code naming a file of the repository, as
-// `internal/app/diffs.go:480`, links to it, at its line.
-func (a *app) answerView(text func() string) {
+// `internal/app/diffs.go:480`, links to it, at its line. While Codex
+// writes it, its words come in at an even pace.
+func (a *app) answerView(tn *turn) {
 	if a.answerMarkdown == nil {
 		a.answerMarkdown = &markdown.Options{Theme: &markdown.Theme{CodeFont: monoFamily}, WrapCode: true,
 			CodeLink: a.codeLink, OnLink: func(url string) {
@@ -400,7 +406,7 @@ func (a *app) answerView(text func() string) {
 				a.changed()
 			}}
 	}
-	markdown.View(text, a.answerMarkdown)
+	markdown.Stream(on(a, tn.written), on(a, tn.done), a.answerMarkdown)
 }
 
 // codeLink is where code in an answer goes: a file of the repository it

@@ -211,3 +211,89 @@ func TestDeleteConversationUI(t *testing.T) {
 		t.Fatalf("conversations %+v, texts %q", a.conversations, tt.Texts())
 	}
 }
+
+// An answer streaming in keeps the transcript's end in view, unless the
+// user scrolled up to read, until they scroll back or ask more.
+func TestAnswerStreams(t *testing.T) {
+	a, tt := testApp(t, testutil.Repo(t), nil)
+	conv := a.newConversation("Explain", "Uncommitted changes", "What changed?")
+	a.answer.running, a.answer.conv = true, conv
+	settled := func() {
+		a.changed()
+		for range 80 { // the words coming in, and the scroll to them
+			tt.Frame()
+		}
+	}
+	// at is where the request shows, over the answer.
+	at := func() float64 {
+		t.Helper()
+		for _, n := range tt.Access().Nodes {
+			if n.Label == "What changed?" || n.Value == "What changed?" {
+				return n.Bounds.Y
+			}
+		}
+		t.Fatal("the request does not show")
+		return 0
+	}
+	scroll := func(by float32) {
+		for range 10 {
+			tt.Scroll(ui.Point{X: 700, Y: 400}, 0, by)
+			tt.Frame()
+		}
+	}
+	more := strings.Repeat("A paragraph of the answer.\n\n", 40)
+
+	tn := conv.Turns[0]
+	tn.partial = more
+	settled()
+	first := at()
+	tn.partial += more
+	settled()
+	if at() >= first-100 {
+		t.Errorf("the request at %v after more of the answer, and %v before: the end is not followed", at(), first)
+	}
+
+	scroll(-400)
+	read := at()
+	tn.partial += more
+	settled()
+	if got := at(); got != read {
+		t.Errorf("scrolled up to read, the request moved from %v to %v as more came", read, got)
+	}
+
+	scroll(1000)
+	end := at()
+	tn.partial += more
+	settled()
+	if at() >= end-100 {
+		t.Errorf("the request at %v after more, and %v before: scrolled back, the end is not followed", at(), end)
+	}
+
+	// Syntax half written shows as what it becomes, and the answer stays
+	// as it is done.
+	tn.partial += "It is **almost"
+	settled()
+	if !tt.HasText("almost") || tt.HasText("**") {
+		t.Error("half-written bold shows its asterisks")
+	}
+	tn.Answer, tn.partial, a.answer.running = tn.partial+" done**.", "", false
+	a.changed()
+	tt.Frame()
+	if !tt.HasText("almost") {
+		t.Error("the answer went as it was done")
+	}
+	settled()
+	if !tt.HasText("almost done") {
+		t.Error("the answer's last words do not show")
+	}
+
+	// Asking more shows the end again.
+	scroll(-400)
+	read = at()
+	conv.Turns = append(conv.Turns, &turn{Request: "And then?"})
+	a.answer.running, a.answer.turn = true, 1
+	settled()
+	if at() >= read-100 || !tt.HasText("And then?") {
+		t.Errorf("the request at %v after asking more, and %v before: the end does not show", at(), read)
+	}
+}
