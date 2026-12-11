@@ -11,6 +11,8 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	_ "golang.org/x/image/bmp"  // ui.DecodeBitmap
+	_ "golang.org/x/image/webp" // ui.DecodeBitmap
 )
 
 // The files shown as pictures: bitmaps in both modes, and SVGs in the
