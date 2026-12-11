@@ -12,6 +12,7 @@ import (
 	"peek/internal/review"
 	"peek/internal/testutil"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
 
@@ -24,6 +25,9 @@ func TestDiffLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if n := oldSides(tt); n == 0 {
+		t.Error("no diff draws its old side after Show Side by Side")
+	}
 	if !a.split || a.diffs[0].state.Layout != editor.DiffSplit {
 		t.Errorf("split %v, layout %v after Show Side by Side", a.split, a.diffs[0].state.Layout)
 	}
@@ -34,6 +38,21 @@ func TestDiffLayout(t *testing.T) {
 	if a.split || a.diffs[0].state.Layout != editor.DiffUnified {
 		t.Error("Show Unified left the diffs side by side")
 	}
+	if n := oldSides(tt); n != 0 {
+		t.Errorf("%d diffs draw an old side after Show Unified", n)
+	}
+}
+
+// oldSides counts the diffs showing an old side of their own, as those
+// side by side do.
+func oldSides(tt *ui.Tester) int {
+	n := 0
+	for _, node := range tt.Access().Nodes {
+		if node.Label == "Old text" {
+			n++
+		}
+	}
+	return n
 }
 
 // changesRepo is Repo's repository with files of code that change two

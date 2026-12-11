@@ -576,6 +576,7 @@ func (a *app) diffBody(d *fileDiff) {
 	})
 	type body struct {
 		folded  bool
+		split   bool // DiffView takes its layout as it is made
 		note    string
 		picture *pictureDiff
 		state   *editor.DiffState
@@ -584,7 +585,7 @@ func (a *app) diffBody(d *fileDiff) {
 		if d.folded() {
 			return body{folded: true}
 		}
-		return body{note: d.note, picture: d.picture, state: d.state}
+		return body{split: a.split, note: d.note, picture: d.picture, state: d.state}
 	}, func(b body) {
 		switch {
 		case b.folded:
