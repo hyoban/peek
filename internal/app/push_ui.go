@@ -15,8 +15,6 @@ type pushState struct {
 	cancel  context.CancelFunc
 }
 
-func (a *app) pushButton() { a.drawTool(a.pushTool) }
-
 // shippedFor is how long the button tells that the push went through.
 const shippedFor = 3 * time.Second
 

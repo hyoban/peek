@@ -24,6 +24,11 @@ func (a *app) native() bool { return a.win != nil && !a.inline }
 // width wide and as tall as its content: the system's material, arrow and
 // animation, closing as the user clicks elsewhere or presses Escape.
 func (a *app) popover(ch *child, open *ui.Signal[bool], anchor func() mygo.Rectangle, width int, build func()) {
+	if !a.native() {
+		at := ui.Box().Style(s.Position(s.Absolute), s.Top(titleBarHeight), s.Left(sp(4)))
+		ui.Popover(at, open, func(ui.Element) { build() })
+		return
+	}
 	ui.Watch(open.Get, func(on, _ bool) {
 		switch {
 		case on && ch.win == nil:

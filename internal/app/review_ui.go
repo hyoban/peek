@@ -49,11 +49,6 @@ func (a *app) reviewTarget() (review.Snapshot, string) {
 	return a.reviewSource, a.reviewSourceErr
 }
 
-func (a *app) reviewTargetID() string {
-	target, _ := a.reviewTarget()
-	return target.ID
-}
-
 // reviewSourceOf is the source of a review of the scope as read last.
 func (a *app) reviewSourceOf(scope string) review.Snapshot {
 	if scope == review.BranchScope {

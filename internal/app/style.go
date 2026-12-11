@@ -153,47 +153,6 @@ type toolButton struct {
 	cancel  func()
 }
 
-// drawTool draws a button of the toolbar as tool has it now, or the
-// activity of its work.
-func (a *app) drawTool(tool func() toolButton) {
-	// The clicks run what the state has then.
-	click := func(of func(b toolButton) func()) func() {
-		return a.do(func() {
-			if fn := of(tool()); fn != nil {
-				fn()
-			}
-		})
-	}
-	text := func(of func(b toolButton) string) func() string {
-		return on(a, func() string { return of(tool()) })
-	}
-	tooltip := text(func(b toolButton) string { return b.tooltip })
-	a.when(func() bool { return tool().busy }, func() {
-		a.activity(text(func(b toolButton) string {
-			if b.elapsed != "" {
-				return b.label + " " + b.elapsed
-			}
-			return b.label
-		}), tooltip, text(func(b toolButton) string { return b.stop }), click(func(b toolButton) func() { return b.cancel }))
-	}, func() {
-		ui.Button(text(func(b toolButton) string { return b.label })).Style(style.NoShrink(true)).
-			Disabled(on(a, func() bool { return tool().disabled })).Tooltip(tooltip).
-			OnClick(click(func(b toolButton) func() { return b.click }))
-	})
-}
-
-// activity is a task under way in the toolbar, as Xcode's activity view
-// beside its Stop button: a small spinner, what it does, muted, and the
-// button that stops it, named stop.
-func (a *app) activity(text, tooltip, stop func() string, cancel func()) {
-	ui.Row().Style(style.Shrink(1), style.MinWidth(0), style.Gap(sp(1.5)), style.Align(style.Center)).Tooltip(tooltip).Children(func() {
-		ui.Spinner().Style(style.Width(12), style.Height(12), style.NoShrink(true))
-		ui.Text(text).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
-	})
-	ui.Button("").Style(style.NoShrink(true)).Label(stop).Tooltip(stop).
-		Children(func() { stopIcon.show(12) }).OnClick(cancel)
-}
-
 // alertState is an alert about what failed meanwhile, such as a push,
 // over the window until the user answers it.
 type alertState struct {

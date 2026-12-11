@@ -15,7 +15,7 @@ import (
 func TestProjectsSwitch(t *testing.T) {
 	one, two := testutil.Repo(t), testutil.Repo(t)
 	p := &projects{apps: map[string]*app{}, inline: true}
-	tt := ui.NewTester(p.view, 1200, 800)
+	tt := ui.NewTester(withToolbar(p.shownApp, p.view), 1200, 800)
 	if !tt.HasText("No Repository") {
 		t.Fatalf("empty window not shown, texts %q", tt.Texts())
 	}

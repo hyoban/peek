@@ -51,7 +51,6 @@ type diffRowKey struct {
 // then its diff.
 func diffFile(row int) int   { return max(row-1, 0) / 2 }
 func headerRow(file int) int { return file*2 + 1 }
-func isHeader(row int) bool  { return row%2 == 1 }
 
 // resetDiffs lists the files changed, in the tree's order, their diffs
 // not loaded yet, scrolled to the top.
@@ -675,7 +674,7 @@ func (a *app) loadDiff(d *fileDiff) {
 				ExpansionLines:   20,
 				IgnoreWhitespace: prefs.IgnoreWhitespace,
 				Font:             prefs.codeFont(),
-				Theme:            codeTheme(prefs.CodeTheme, false), // the window's appearance's as it shows
+				Theme:            codeTheme(prefs.CodeTheme),
 			}
 			if patch != nil {
 				state.SetPatch(*patch)
@@ -774,15 +773,11 @@ func codeBuffer(p, text string) *editor.Buffer {
 	return buf
 }
 
-// newCode shows a file's text, its imports folded away, as they are
-// seldom what a file is read for.
-func newCode(p, text string) *editor.State { return codeOf(codeBuffer(p, text), defaultSettings) }
-
 // codeOf shows the text of a buffer made off the UI thread, as a long
 // file's takes a while to, wrapped and its imports folded as the user
 // chose.
 func codeOf(buf *editor.Buffer, s settings) *editor.State {
-	st := &editor.State{Buffer: buf, ReadOnly: true, SoftWrap: s.WrapLines, Font: s.codeFont(), Theme: codeTheme(s.CodeTheme, false)}
+	st := &editor.State{Buffer: buf, ReadOnly: true, SoftWrap: s.WrapLines, Font: s.codeFont(), Theme: codeTheme(s.CodeTheme)}
 	if s.FoldImports {
 		st.FoldImports()
 	}

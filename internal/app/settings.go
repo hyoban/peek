@@ -288,19 +288,14 @@ func (w *settingsWindow) changed() { w.rev.Set(w.rev.Peek() + 1) }
 // choices, which the user's go to at once.
 func setting[T comparable](p *projects, field *T) *ui.Signal[T] {
 	w := p.settings
-	sig := ui.NewSignal(*field)
-	ui.Watch(func() T {
+	return following(func() T {
 		w.rev.Get()
 		return *field
-	}, func(v, _ T) { sig.Set(v) })
-	ui.Watch(sig.Get, func(v, _ T) {
-		if v != *field {
-			*field = v
-			p.takeSettings()
-			w.changed()
-		}
+	}, func(v T) {
+		*field = v
+		p.takeSettings()
+		w.changed()
 	})
-	return sig
 }
 
 // settingsTab is a pane, its SF Symbol in the toolbar over its name.

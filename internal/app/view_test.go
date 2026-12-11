@@ -40,11 +40,11 @@ func TestWorktreeEntry(t *testing.T) {
 		t.Errorf("docs/new.md status %q, want A", s)
 	}
 
-	before, after := git.FileTexts(repo, git.Worktree, a.changes["main.go"])
+	before, after, _ := git.FileTextsAtMost(repo, git.Worktree, a.changes["main.go"], 0)
 	if before != "package main\n" || after != "package main\n\nfunc main() {}\n" {
 		t.Errorf("main.go texts %q → %q", before, after)
 	}
-	if before, after := git.FileTexts(repo, git.Worktree, a.changes["docs/new.md"]); before != "" || after != "# New\n" {
+	if before, after, _ := git.FileTextsAtMost(repo, git.Worktree, a.changes["docs/new.md"], 0); before != "" || after != "# New\n" {
 		t.Errorf("docs/new.md texts %q → %q", before, after)
 	}
 }
@@ -379,7 +379,7 @@ func TestImportsFolded(t *testing.T) {
 		{"app.js", "import a from './a'\nimport b from './b'\n\nconsole.log(a, b)\n", []int{0}},
 		{"app.py", "from x import (\n    a,\n    b,\n)\n\nprint(a, b)\n", []int{0}},
 	} {
-		if got := newCode(tc.path, tc.text).Folded(); !slices.Equal(got, tc.want) {
+		if got := codeOf(codeBuffer(tc.path, tc.text), defaultSettings).Folded(); !slices.Equal(got, tc.want) {
 			t.Errorf("%s folded %v, want %v", tc.path, got, tc.want)
 		}
 	}

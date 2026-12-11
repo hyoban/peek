@@ -44,14 +44,13 @@ func (a *app) layoutButton() {
 // followDiff keeps the options of a file's diff that shows as the window
 // has them (configure).
 func (a *app) followDiff(d *fileDiff) {
-	c := ui.Current()
 	type state struct {
 		rev   int
 		theme *editor.Theme
 		width float32
 	}
 	ui.Watch(func() state {
-		return state{a.rev.Get(), codeTheme(a.prefs().CodeTheme, c.Theme().Dark), a.diffWidth()}
+		return state{a.rev.Get(), codeTheme(a.prefs().CodeTheme), a.diffWidth()}
 	}, func(s, _ state) {
 		if d.state != nil {
 			a.configure(d, s.theme, s.width)

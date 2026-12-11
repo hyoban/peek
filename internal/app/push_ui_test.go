@@ -3,12 +3,9 @@ package app
 import (
 	"os"
 	"path/filepath"
-	"peek/internal/git"
 	"peek/internal/testutil"
 	"testing"
 	"time"
-
-	"github.com/egoist/mygo/ui"
 )
 
 func TestPushUI(t *testing.T) {
@@ -84,39 +81,5 @@ func TestPushUI(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Shipped") {
 		t.Fatal("retry did not finish", tt.Texts())
-	}
-}
-
-func TestPushButtonLayouts(t *testing.T) {
-	a := newApp("/tmp/repo")
-	a.commits = []git.Commit{{Subject: "Uncommitted Changes"}}
-	a.loadedRow, a.commitRow = 0, 0
-	for _, width := range []int{640, 1200} {
-		tt := ui.NewTester(a.view, float32(width), 800)
-		tt.SetTitleBar(ui.TitleBar{Height: titleBarHeight, Left: 68})
-		settle(tt)
-		tt.Frame() // the toolbar laid out for the width of its controls
-		if !tt.HasText("Ship") {
-			t.Fatalf("no Ship button at width %d", width)
-		}
-		mode, ok := tt.Find("Changes")
-		if !ok {
-			t.Fatal("mode switch missing")
-		}
-		for _, state := range []pushState{
-			{running: true, status: "Generating commit message with Codex…"},
-			{running: true, status: "Shipping origin/main…"},
-			{status: "Shipped to origin/main"},
-			{},
-		} {
-			a.push = state
-			a.changed()
-			tt.Frame()
-			tt.Frame()
-			// At the narrowest, the mode gives way to the controls at the end.
-			if got, ok := tt.Find("Changes"); !ok || width > 640 && got != mode {
-				t.Fatalf("mode switch moved at width %d for %q: %v → %v", width, state.status, mode, got)
-			}
-		}
 	}
 }

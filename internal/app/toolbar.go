@@ -8,36 +8,38 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// nativeToolbar shows the toolbar as AppKit's (mygo.Toolbar), over the
+// showToolbar shows the toolbar as AppKit's (mygo.Toolbar), over the
 // columns its separators follow, as Xcode's and Mail's: the repository's
 // controls over the sidebar, the mode and the page on GitHub over the
 // text, and the actions over the history; a column hidden, its controls
-// keep their room, where it left them. It follows the state, and reports
-// whether it shows: not in tests, which have no window and draw the
-// toolbar in the view (toolbarPart).
-func (a *app) nativeToolbar() bool {
-	if !a.native() {
-		return false
-	}
+// keep their room, where it left them. It follows the state. Tests have no
+// window to show it in: the columns then show at the widths asked for.
+func (a *app) showToolbar() {
 	c := ui.Current()
-	if !a.win.SetToolbar(a.toolbarSpec(c.Size().Peek().Width)) {
-		return false
+	show := func(width float32) {
+		if a.native() {
+			a.win.SetToolbar(a.toolbarSpec(width))
+		} else {
+			a.columns.Set(a.columnWidths())
+		}
 	}
-	a.columns = ui.NewSignal(a.columnWidths())
+	show(c.Size().Peek().Width)
+	a.columns.Set(a.columnWidths())
 	type state struct {
 		rev   int
 		width float32
 	}
-	ui.Watch(func() state { return state{a.rev.Get(), c.Size().Get().Width} }, func(s, _ state) { a.win.SetToolbar(a.toolbarSpec(s.width)) })
-	return true
+	ui.Watch(func() state { return state{a.rev.Get(), c.Size().Get().Width} }, func(s, _ state) { show(s.width) })
 }
 
 // columnWidths returns the widths the columns of AppKit's split view
 // show at, the sidebar's, the text's and the history's, or those asked for
 // before it is laid out.
 func (a *app) columnWidths() [3]float32 {
-	if at := a.win.ToolbarColumnWidths(); len(at) == 3 {
-		return [3]float32{float32(at[0]), float32(at[1]), float32(at[2])}
+	if a.native() {
+		if at := a.win.ToolbarColumnWidths(); len(at) == 3 {
+			return [3]float32{float32(at[0]), float32(at[1]), float32(at[2])}
+		}
 	}
 	var at [3]float32
 	if a.showTree {
@@ -59,7 +61,7 @@ const minSidebar, maxSidebar = 220, 560
 func (a *app) toolbarSpec(width float32) *mygo.Toolbar {
 	// The side columns with the line between them and the text, which
 	// shows what is under it: their color.
-	// They slide as the view's do (reveal), and keep their part of the
+	// They keep their part of the
 	// toolbar while they hide, its items staying where they stop, as
 	// Xcode's: collapsed, the items would jump to the next column's.
 	tree, history := float64(a.treeWidth), float64(a.historyWidth)

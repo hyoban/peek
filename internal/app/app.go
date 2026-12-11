@@ -8,7 +8,6 @@ import (
 	"log"
 	"math"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -112,11 +111,8 @@ type app struct {
 	// shot is the view the app is to open at, for screenshots, nil for
 	// none or once it is shown.
 	shot *shot
-	// nativeBar tells that AppKit's toolbar shows (nativeToolbar), over the
-	// room the columns leave it, and columns are the widths its split view
-	// shows them at (columnWidths).
-	nativeBar bool
-	columns   *ui.Signal[[3]float32]
+	// columns are the widths the columns show at (columnWidths).
+	columns *ui.Signal[[3]float32]
 	// The windows of AppKit's own the sheets and the switcher show in.
 	switcherPopover, askPopoverWin child
 
@@ -125,11 +121,8 @@ type app struct {
 	// collapsedHistory and collapsedTree are the columns the window's
 	// narrowing hid, which its widening shows again.
 	collapsedHistory, collapsedTree bool
-	// historyShown and treeShown are how far the columns show, from 0 to
-	// 1, as they slide in and out, where the columns are the view's.
-	historyShown, treeShown *ui.Animated
-	fitWidth                float32 // the window's width fit last
-	mode                    int
+	fitWidth                        float32 // the window's width fit last
+	mode                            int
 
 	commits    []git.Commit
 	commitList *ui.SourceListElement[string, string] // by hash, "" the work tree
@@ -224,11 +217,9 @@ func newApp(repo string) *app {
 	}
 }
 
-// The title bar is a compact toolbar's, one row tall, the traffic lights
-// as far from its top as from its left.
+// titleBarHeight is a compact toolbar's, one row tall: the least its room
+// takes.
 const titleBarHeight = 38
-
-var trafficLightsAt = mygo.Point{X: 13, Y: 12}
 
 // The sizes of text, the system's: 13 for the body, 11 for captions and
 // 12 for code, as Xcode's, which the user scales in their preferences.
@@ -238,9 +229,9 @@ const (
 	codeSize  = 12
 )
 
-// columnSlide is how the columns and the terminal slide in and out as
-// they show and hide, as Xcode's navigator and inspector do, at once where
-// the desktop asks for less motion.
+// columnSlide is how the terminal slides in and out as it shows and hides,
+// as AppKit slides the columns, at once where the desktop asks for less
+// motion.
 var columnSlide = ui.Animation{Duration: 250 * time.Millisecond, Ease: ui.EaseInOut}
 
 // view is the project's, the window's whole content.
@@ -273,27 +264,12 @@ func (a *app) view() {
 	// Each column has its part of the toolbar, which the dividers between
 	// them run through, as AppKit splits a toolbar along a split view. The
 	// tree and the text keep their places whichever mode shows, the
-	// history at the end, as an inspector. Under AppKit's toolbar, the
+	// history at the end, as an inspector. The
 	// columns are its split view's, which the user drags and which slides
 	// them in and out: they show at its widths.
-	a.nativeBar = a.nativeToolbar()
-	slide := func(shown *bool) *ui.Animated {
-		return ui.AnimateTo(on(a, func() float32 {
-			if *shown {
-				return 1
-			}
-			return 0
-		}), columnSlide)
-	}
-	var tree, history func() float32
-	if a.nativeBar {
-		tree = func() float32 { return a.columns.Get()[0] }
-		history = func() float32 { return a.columns.Get()[2] }
-	} else {
-		a.treeShown, a.historyShown = slide(&a.showTree), slide(&a.showHistory)
-		tree = on(a, func() float32 { return a.treeWidth * a.treeShown.Get() })
-		history = on(a, func() float32 { return a.historyWidth * a.historyShown.Get() })
-	}
+	a.showToolbar()
+	tree := func() float32 { return a.columns.Get()[0] }
+	history := func() float32 { return a.columns.Get()[2] }
 	a.diffWidth = func() float32 { return c.Size().Get().Width - tree() - history() }
 
 	// Over the window's material the sidebar shows it, and the other
@@ -311,9 +287,7 @@ func (a *app) view() {
 			ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill), style.Background(style.Palette.Background)).Children(func() {
 				// The toolbar's room over the text in its band, as the jump
 				// bar under it, as Xcode's editor's.
-				ui.Column().Style(style.NoShrink(true), style.Width(style.Fill), style.Background(chromeColor())).Children(func() {
-					a.toolbar(func() bool { return tree() <= 0 }, func() bool { return history() <= 0 })
-				})
+				toolbarRoom().Style(style.Background(chromeColor()))
 				a.withTerminal(func() {
 					part(a, func() *conversation { return a.shownConversation() }, func(conv *conversation) {
 						if conv != nil {
@@ -343,50 +317,16 @@ func (a *app) view() {
 // column is a side column, at the window's start or its end, as wide as
 // at tells: of *width while it shows in full, and a part of it while it
 // slides, its pane at its full width against the text, so that it slides
-// past the window's edge rather than squeezes. Where the columns are the
-// view's, the line between it and the text drags.
+// past the window's edge rather than squeezes.
 func (a *app) column(at func() float32, width *float32, start bool, pane func()) {
 	edge := style.InsetStart(0)
 	if start {
 		edge = style.InsetEnd(0)
 	}
 	ui.Show(func() bool { return at() > 0 }, func() {
-		if !start && !a.nativeBar {
-			a.columnDivider(width, -1)
-		}
 		ui.Column().Style(style.Width(at), style.NoShrink(true), style.Height(style.Fill), style.Overflow(style.Clip)).Children(func() {
 			ui.Column().Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), edge, style.Width(on(a, func() float32 { return *width }))).Children(pane)
 		})
-		if start && !a.nativeBar {
-			a.columnDivider(width, 1)
-		}
-	})
-}
-
-// minColumn is the narrowest a side column drags to.
-const minColumn = 160
-
-// columnDivider is the line at the edge of a column, which the pointer
-// drags: to widen it, the way of grows.
-func (a *app) columnDivider(width *float32, grows float32) {
-	var from, was float32
-	held := false
-	ui.Box().Style(style.Width(1), style.NoShrink(true), style.Height(style.Fill), style.Background(style.Palette.Border)).Children(func() {
-		ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(-2), style.Width(5), style.Cursor(style.CursorResizeEW)).
-			OnPointer(func(ev ui.PointerEvent) {
-				switch ev.Kind {
-				case ui.PointerPress:
-					held = ev.Button == 0
-					from, was = ev.Window.X, *width
-				case ui.PointerMove:
-					if held {
-						*width = max(was+(ev.Window.X-from)*grows, minColumn)
-						a.changed()
-					}
-				default:
-					held = false
-				}
-			})
 	})
 }
 
@@ -433,101 +373,12 @@ func (a *app) toggle(on, collapsed *bool) {
 	*on, *collapsed = !*on, false
 }
 
-// toolbarPart is the part of the window's toolbar over a column: a row of
-// the title bar's height, which drags the window, leaving the traffic
-// lights their room at the window's start and the window's edge at its
-// end. Its groups of controls are ui.Toolbars, which take no face, Tab
-// stopping on each once and the arrows moving among their controls; the
-// names, which their toolbar would put in its overflow menu for want of
-// room, are out of them, to be cut short. Under AppKit's toolbar, it is
-// the room the toolbar takes, which shows the column's background.
-func (a *app) toolbarPart(start, end func() bool, build func()) {
-	c := ui.Current()
-	if a.nativeBar {
-		// Its room drags the window, and a double click zooms it, as the
-		// toolbar's own does, where no item is.
-		ui.Box().Style(style.Height(func() float32 { return max(c.TitleBar().Get().Height, titleBarHeight) }), style.NoShrink(true), style.Width(style.Fill)).DragWindow()
-		return
-	}
-	ui.Row().Style(style.Height(titleBarHeight), style.NoShrink(true), style.Width(style.Fill), style.Align(style.Center), style.Padding(func() style.Edges {
-		bar, left, right := c.TitleBar().Get(), sp(2), sp(2)
-		if start() {
-			left += bar.Left
-		}
-		if end() {
-			right += bar.Right
-		}
-		return style.Edges{Left: left, Right: right}
-	}), style.Gap(sp(1))).DragWindow().Children(build)
-}
-
-// always and never are toolbarPart's where it is at the window's edge
-// whatever shows, or never is.
-func always() bool { return true }
-func never() bool  { return false }
-
 // toolGroup is a group of the toolbar's controls, built by build, which
 // show nothing under the pointer, as the items of AppKit's toolbars.
 func (a *app) toolGroup(label string, build func()) ui.Element {
 	bare := changedTheme(a.theme, func(t *ui.Theme) { t.SurfaceHover = style.Transparent })
 	return ui.Themed(bare).Style(style.NoShrink(true), style.Background(style.Transparent)).Children(func() {
 		ui.Toolbar(build).Style(style.NoShrink(true), style.Padding(0)).Label(label)
-	})
-}
-
-// actions are the toolbar's work on the commits: shipping them, and
-// asking Codex about the changes, which it explains and reviews, over the history, which they add to, or at the end
-// of the text's part while the history hides.
-func (a *app) actions() {
-	a.pushButton()
-	a.codexButton()
-}
-
-// repository is the toolbar's controls of the repository: the project,
-// its branch and the commits to pull, over the sidebar, which lists its
-// files, or at the start of the text's part while the sidebar hides, as
-// Finder's title moves. The branch gives way first where room is short.
-func (a *app) repository() ui.Element {
-	return ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Align(style.Center), style.Gap(sp(1))).Children(func() {
-		a.projectTitle()
-		a.branchLabel()
-		a.pullButton()
-	})
-}
-
-// toolbar is the part of the toolbar over the text: the mode in the middle
-// and the page on GitHub at the end, with the buttons and the controls of
-// the columns hidden, which their own parts hold while they show.
-func (a *app) toolbar(start, end func() bool) {
-	a.toolbarPart(start, end, func() {
-		ui.Show(start, func() {
-			a.toolGroup("Sidebar", func() {
-				a.paneButton(sidebarIcon, &a.showTree, &a.collapsedTree, "Sidebar")
-			})
-			a.repository()
-		}, func() {
-			ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
-		})
-		a.toolGroup("Mode", func() {
-			modeSwitch(bound(a, func() int { return a.mode }, a.setMode), "Changes", "Files").Label("Mode")
-		})
-		// Both sides as wide, so that the mode stays in the middle, where
-		// the controls at the end have the room, as they had last: else the
-		// mode gives way, as an NSToolbar's centered item does.
-		width := ui.NewSignal[float32](0)
-		ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(width), style.Align(style.Center), style.Justify(style.End), style.Gap(sp(1))).Children(func() {
-			tools := a.toolGroup("Toolbar", func() {
-				a.when(func() bool { return a.githubPage() != "" }, func() {
-					a.linkButton(githubIcon, "Open on GitHub", a.githubPage)
-				})
-				a.terminalButton()
-				ui.Show(end, func() {
-					a.actions()
-					a.paneButton(historyIcon, &a.showHistory, &a.collapsedHistory, "History")
-				})
-			})
-			ui.Watch(func() float32 { return tools.Size().Get().Width }, func(w, _ float32) { width.Set(w) })
-		})
 	})
 }
 
@@ -573,51 +424,19 @@ func modeSwitch(selected *ui.Signal[int], labels ...string) ui.Element {
 	return parts.Group
 }
 
-// paneButton shows or hides a column, as the sidebar buttons of macOS
-// toolbars: an icon alone, named for what a click does.
-func (a *app) paneButton(svg glyph, shown, collapsed *bool, pane string) {
-	action := on(a, func() string { return showOrHide(*shown, pane) })
-	ui.Button("").Style(style.NoShrink(true)).Label(action).Tooltip(action).
-		Children(func() { svg.show(16) }).OnClick(a.do(func() { a.toggle(shown, collapsed) }))
-}
-
-// terminalButton shows or hides the terminal under the text.
-func (a *app) terminalButton() {
-	ui.Button("").Style(style.NoShrink(true)).Label(on(a, func() string { return showOrHide(a.terminal.shown, "Terminal") })).
-		Tooltip(on(a, func() string { return terminalTip(a.terminal.shown) })).
-		Children(func() { terminalIcon.show(16) }).OnClick(a.do(a.toggleTerminal))
-}
-
-// projectTitle is the title of the window, the project's name, which a
-// click on switches the project.
-func (a *app) projectTitle() {
-	b := ui.ButtonBase().Style(style.NoShrink(true), style.MaxWidth(160), style.Padding(sp(0.5), sp(2)), style.Radius(radius)).Label("Switch Project").Tooltip(a.repo)
-	flat(b, nil)
-	b.OnClick(func() {
-		if a.projects != nil {
-			r := b.Bounds()
-			a.projects.switcher(a.win, r.X, r.Y+r.H+4)
-		}
-	})
-	b.Children(func() {
-		ui.Row().Style(style.MinWidth(0), style.Gap(sp(1)), style.Align(style.Center)).Children(func() {
-			ui.Text(path.Base(a.repo)).Style(style.FontWeight(700), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
-			chevronIcon.show(9).Style(style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
-		})
-	})
-}
-
-// linkButton opens the page in the browser, its icon alone.
-func (a *app) linkButton(svg glyph, label string, url func() string) {
-	ui.Button("").Style(style.NoShrink(true)).Label(label).Tooltip(on(a, func() string { return label + " — " + strings.TrimPrefix(url(), "https://") })).
-		Children(func() { svg.show(16) }).OnClick(func() { a.openURL(url()) })
+// toolbarRoom is the room the toolbar takes over a column, which shows
+// the column's background. It drags the window, and a double click zooms
+// it, as the toolbar's own does, where no item is.
+func toolbarRoom() ui.Element {
+	c := ui.Current()
+	return ui.Box().Style(style.Height(func() float32 { return max(c.TitleBar().Get().Height, titleBarHeight) }), style.NoShrink(true), style.Width(style.Fill)).DragWindow()
 }
 
 // sideColumn builds a side column, the sidebar or the history: over bg,
-// its part of the toolbar holding its button, then body.
-func sideColumn[V style.ColorValue](bg V, toolbar, body func()) {
+// the toolbar's room, then body.
+func sideColumn[V style.ColorValue](bg V, body func()) {
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(bg)).Children(func() {
-		toolbar()
+		toolbarRoom()
 		body()
 	})
 }
@@ -715,19 +534,8 @@ func splitRefs(text string) []string {
 
 func (a *app) history() {
 	c := ui.Current()
-	bg := style.Palette.Background
-	if a.nativeBar {
-		bg = style.Transparent // over the window's color, as an inspector
-	}
-	sideColumn(bg, func() {
-		a.toolbarPart(never, always, func() {
-			ui.Spacer()
-			a.toolGroup("History Toolbar", func() {
-				a.actions()
-				a.paneButton(historyIcon, &a.showHistory, &a.collapsedHistory, "History")
-			})
-		})
-	}, func() {
+	// Over the window's color, as an inspector.
+	sideColumn(style.Transparent, func() {
 		// The heading lines up with the rows' text, which AppKit's list puts
 		// 18 points in from its edges, and in from the scroll bar where one
 		// takes room, 15 points wide with 2 more of the list's beside it.
@@ -1016,14 +824,6 @@ func authors(cm git.Commit) string {
 
 func (a *app) treePane() {
 	sideColumn(sidebarBackground, func() {
-		a.toolbarPart(always, never, func() {
-			a.repository()
-			a.toolGroup("Sidebar Toolbar", func() {
-				a.paneButton(sidebarIcon, &a.showTree, &a.collapsedTree, "Sidebar")
-			})
-		})
-		a.navigatorBar()
-	}, func() {
 		type lists struct{ navigator, mode int }
 		part(a, func() lists { return lists{a.navigator, a.mode} }, func(l lists) {
 			switch {
@@ -1101,9 +901,6 @@ func (a *app) sidebarTree() *pathTree {
 // filterBar is the field at the bottom of the sidebar that filters its
 // tree, as Xcode's navigator has: Down moves to the tree, Escape clears it.
 func (a *app) filterBar(f *filterState, tree *pathTree) {
-	if !a.nativeBar {
-		ui.Divider()
-	}
 	ui.Row().Style(style.NoShrink(true), style.Width(style.Fill), style.Padding(sp(2))).Children(func() {
 		// The system's search field, as Xcode's navigator filters with.
 		field := ui.NativeSearchField(f.filter).Placeholder("Filter").Label("Filter Files").OnFieldKey(func(k ui.Key) bool {
@@ -1251,7 +1048,6 @@ func emptyNote[V ui.StringValue](note V) {
 }
 
 func (a *app) codePane() {
-	c := ui.Current()
 	jumpBar(on(a, func() string { return a.openFile }), noPage, func() {
 		a.navigationTools()
 		mutedDetail(on(a, func() string {
@@ -1290,7 +1086,7 @@ func (a *app) codePane() {
 				default:
 					ui.Watch(func() *editor.Theme {
 						a.rev.Get()
-						return codeTheme(a.prefs().CodeTheme, c.Theme().Dark)
+						return codeTheme(a.prefs().CodeTheme)
 					}, func(theme, _ *editor.Theme) {
 						b.code.Theme = theme
 						b.code.Refresh()
@@ -1548,13 +1344,6 @@ func (a *app) loadText(hash, p string) {
 			}
 		}
 	})
-}
-
-// openApp returns the app of the repository, with the authors' pictures.
-func openApp(repo string) *app {
-	a := newApp(repo)
-	a.avatars = newAvatars()
-	return a
 }
 
 // extendPath adds where Homebrew and users install tools to the PATH, after

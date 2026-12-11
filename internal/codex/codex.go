@@ -207,15 +207,9 @@ func commitPrompt(ctx context.Context, repo string, snapshot git.Snapshot) (prom
 	return strings.ReplaceAll(strings.ToValidUTF8(b.String(), "\uFFFD"), "\x00", ""), complete, nil
 }
 
-// JSON runs Codex over the repository in a read-only sandbox and returns its
-// response, validated against the schema; no file contents are embedded in
-// the prompt. Where events is not nil, Codex streams its JSONL events to it.
-func JSON(ctx context.Context, repo, schemaText, prompt string, timeout time.Duration, events io.Writer) ([]byte, error) {
-	return run(ctx, repo, schemaText, prompt, timeout, events)
-}
-
 // Turn runs a turn of a conversation with Codex over the repository, in a
-// read-only sandbox, as JSON does: a new conversation where session is "",
+// read-only sandbox, and returns its response, validated against the
+// schema: a new conversation where session is "",
 // else the one of that id, resumed with its earlier turns in mind. Codex
 // keeps the conversation, whose id it returns, for the next turn.
 func Turn(ctx context.Context, repo, session, schemaText, prompt string, timeout time.Duration, events io.Writer) ([]byte, string, error) {

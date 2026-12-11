@@ -171,7 +171,7 @@ func terminalTip(shown bool) string {
 }
 
 // withTerminal builds pane, the text, over the terminal, which slides up
-// from the bottom as the columns slide in from the sides (reveal). The
+// from the bottom as the columns slide in from the sides. The
 // line between them drags as AppKit's split views' do, the terminal
 // keeping its height as the window resizes.
 func (a *app) withTerminal(pane func()) {

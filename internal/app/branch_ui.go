@@ -37,7 +37,6 @@ type switcherState struct {
 	moved    int
 	movedFor string
 	reveal   bool
-	button   ui.Element // the branch's name, under which the switcher shows
 }
 
 // The switcher's tabs: the branches, local then remote, and the open pull
@@ -65,51 +64,18 @@ func (s switchTarget) String() string {
 	return s.branch
 }
 
-// branchLabel is the branch checked out, muted beside the project's name,
-// which gives way to it when the toolbar is narrow; a click on it lists
-// the branches and pull requests to switch to.
-func (a *app) branchLabel() {
-	a.when(func() bool { return a.branch != "" }, func() {
-		branch := on(a, func() string { return a.branch })
-		open := boundTo(a, &a.switcher.open)
-		b := ui.ButtonBase().Style(style.Shrink(1), style.MinWidth(0), style.Padding(sp(0.5), sp(1.5)), style.Radius(radius), style.TextColor(style.Palette.TextMuted)).
-			Label("Switch Branch").Tooltip(branch).
-			Disabled(on(a, func() bool { return a.push.running || a.review.running || a.pull.running }))
-		flat(b, open.Get)
-		b.OnClick(a.do(a.toggleSwitcher))
-		b.ContextMenu(func(m *ui.Menu) { copyBranchItem(m, a.branch) })
-		b.Children(func() {
-			ui.Row().Style(style.MinWidth(0), style.Gap(sp(1)), style.Align(style.Center)).Children(func() {
-				branchIcon.show(12).Style(style.NoShrink(true))
-				ui.Text(branch).Style(style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
-			})
-		})
-		a.switcher.button = b
-		if !a.native() {
-			ui.Popover(b, open, func(ui.Element) { a.switcherPanel() })
-		}
-	})
-}
-
 // branchSwitcher shows the switcher under the branch's name in an
 // NSPopover, where there are windows: under the toolbar's item where
 // AppKit's toolbar shows.
 func (a *app) branchSwitcher() {
-	if !a.native() {
-		return // in a popover of the view's (branchLabel)
-	}
 	if a.switcherPopover.height == 0 {
 		// As tall as it lays out, from the first: it would grow from a
 		// guess in sight.
 		a.switcherPopover.height = a.switcherHeight()
 	}
 	a.popover(&a.switcherPopover, boundTo(a, &a.switcher.open), func() mygo.Rectangle {
-		if a.nativeBar {
-			r, _ := a.win.ToolbarItemBounds("branch")
-			return r
-		}
-		b := a.switcher.button.Bounds()
-		return mygo.Rectangle{X: int(b.X), Y: int(b.Y), Width: int(b.W), Height: int(b.H)}
+		r, _ := a.win.ToolbarItemBounds("branch")
+		return r
 	}, switcherWidth+2*popoverPadding, a.switcherPanel)
 }
 

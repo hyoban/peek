@@ -25,7 +25,7 @@ func testApp(t *testing.T, repo string, setup func(*app)) (*app, *ui.Tester) {
 		setup(a)
 	}
 	a.loadCommits()
-	return a, ui.NewTester(a.view, 1200, 800)
+	return a, ui.NewTester(withToolbar(func() *app { return a }, a.view), 1200, 800)
 }
 
 // realApp opens the app over the repository PEEK_REPO names, for tests
@@ -35,7 +35,8 @@ func realApp(t *testing.T) (*app, string) {
 	if repo == "" || out == "" {
 		t.Skip("PEEK_REPO and PEEK_OUT not set")
 	}
-	a := openApp(repo)
+	a := newApp(repo)
+	a.avatars = newAvatars()
 	a.inline = true
 	a.loadCommits()
 	return a, out
@@ -65,23 +66,18 @@ func TestPanelsToggle(t *testing.T) {
 	a.commits = []git.Commit{{Hash: "abc", Short: "abc", Subject: "Initial commit", Author: "Ada"}}
 	a.loadedRow = 0 // nothing to load without a window
 	a.commitRow = 0
-	tt := ui.NewTester(a.view, 1200, 800)
+	tt := ui.NewTester(withToolbar(func() *app { return a }, a.view), 1200, 800)
 	if !tt.HasText("1 commit") {
 		t.Fatalf("history not shown, texts %q", tt.Texts())
 	}
 	if err := tt.Click("Hide History"); err != nil {
 		t.Fatal(err)
 	}
-	// The column slides out, as Xcode's inspector does.
-	tt.Advance(100 * time.Millisecond)
-	if a.showHistory || a.historyShown.Get() <= 0 || a.historyShown.Get() >= 1 || !tt.HasText("1 commit") {
-		t.Errorf("history not sliding out after toggling it off, shown %v, texts %q", a.historyShown.Get(), tt.Texts())
-	}
 	settle(tt)
 	if tt.HasText("1 commit") {
 		t.Errorf("history still shown after toggling it off, texts %q", tt.Texts())
 	}
-	if err := tt.Click("Hide Sidebar"); err != nil {
+	if err := tt.Click("Navigator: Files"); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt)
@@ -188,19 +184,19 @@ func TestCompactFolders(t *testing.T) {
 	}
 }
 
-// The history's divider, at the end, follows the pointer: dragged to the
-// left, the history widens.
-func TestHistoryResize(t *testing.T) {
+// The columns keep the widths the user drags AppKit's dividers to, and not
+// those they pass as they slide.
+func TestColumnsResize(t *testing.T) {
 	a, tt := testApp(t, testutil.Repo(t), nil)
 	settle(tt)
-	x := float32(1200) - a.historyWidth - 0.5 // the divider, a DIP wide
-	tt.Press(ui.Point{X: x, Y: 400}, 0)
-	tt.MoveTo(ui.Point{X: x - 50, Y: 400})
-	tt.MoveTo(ui.Point{X: x - 100, Y: 400})
-	tt.Release(ui.Point{X: x - 100, Y: 400})
-	tt.Frame()
-	if a.historyWidth < 440 || a.historyWidth > 480 {
-		t.Errorf("history width %v after dragging 100 to the left, want about 460", a.historyWidth)
+	resized := a.toolbarSpec(1200).ColumnsChanged
+	resized([]float64{320, 830, 50}, false)
+	if a.historyWidth != 360 || a.columns.Peek()[2] != 50 {
+		t.Errorf("history width %v, shown at %v, as it slides to 50", a.historyWidth, a.columns.Peek()[2])
+	}
+	resized([]float64{300, 440, 460}, true)
+	if a.treeWidth != 300 || a.historyWidth != 460 {
+		t.Errorf("widths %v and %v after dragging them to 300 and 460", a.treeWidth, a.historyWidth)
 	}
 }
 
@@ -212,7 +208,11 @@ func TestGrouped(t *testing.T) {
 	}
 	tree := newPathTree()
 	tree.set(foldGrouped(files))
-	tree.openAll()
+	for dir := range tree.dirs {
+		if dir != "" {
+			tree.open.Add(dir)
+		}
+	}
 	want := []string{
 		".storybook/main.ts", "fileicons/tables.go", "src/app.tsx", "go.mod", "latest.go", "main.go", "Test.java",
 		"src/__tests__/app.tsx", "testdata/in.md", "app.spec.ts", "Button.stories.tsx", "FooTest.java", "git_test.go", "test_util.py",
@@ -259,7 +259,7 @@ func TestColumnsCollapse(t *testing.T) {
 	a := newApp("/tmp/repo")
 	a.commits = []git.Commit{{Hash: "abc", Short: "abc", Subject: "Initial commit", Author: "Ada"}}
 	a.loadedRow, a.commitRow = 0, 0
-	tt := ui.NewTester(a.view, 1200, 800)
+	tt := ui.NewTester(withToolbar(func() *app { return a }, a.view), 1200, 800)
 	tt.Frame()
 	if !a.showTree || !a.showHistory {
 		t.Fatal("columns hidden in a wide window")
@@ -274,7 +274,7 @@ func TestColumnsCollapse(t *testing.T) {
 	if a.showTree || a.showHistory || !tt.HasText("Ship") {
 		t.Fatalf("tree %v, history %v at 640, texts %q", a.showTree, a.showHistory, tt.Texts())
 	}
-	if err := tt.Click("Show Sidebar"); err != nil {
+	if err := tt.Click("Navigator: Files"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

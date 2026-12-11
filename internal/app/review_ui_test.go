@@ -74,84 +74,56 @@ func TestReviewUI(t *testing.T) {
 	}
 }
 
-func TestReviewCancelAndLayout(t *testing.T) {
+func TestReviewCancel(t *testing.T) {
 	a := newApp("/tmp/repo")
 	a.commits = []git.Commit{{Subject: "Uncommitted Changes"}}
 	a.loadedRow, a.commitRow = 0, 0
 	a.canPush = true
-	for _, width := range []int{640, 1200} {
-		tt := ui.NewTester(a.view, float32(width), 800)
-		tt.SetTitleBar(ui.TitleBar{Height: titleBarHeight, Left: 68})
-		tt.Frame()
-		tt.Frame() // the toolbar laid out for the width of its controls
-		mode, ok := tt.Find("Changes")
-		if !ok {
-			t.Fatal("missing mode switch")
-		}
-		cancelled := false
-		a.review = reviewState{running: true, cancel: func() { cancelled = true }}
-		a.changed()
-		tt.Frame()
-		tt.Frame()
-		if !tt.HasText("Reviewing…") {
-			t.Fatal("no activity", tt.Texts())
-		}
-		if err := tt.Click("Stop Review"); err != nil {
-			t.Fatal(err)
-		}
-		if !cancelled {
-			t.Fatal("review did not cancel")
-		}
-		a.startPush() // a running review must not race a commit
-		if a.push.running {
-			t.Fatal("push started during review")
-		}
-		for _, state := range []reviewState{
-			{running: true, phase: "Inspecting…", detail: "git diff", cancel: func() {}},
-			{stale: true},
-			{err: "Network failure"},
-			{result: &review.Result{Verdict: "passed", Summary: "Passed"}},
-			{result: &review.Result{Verdict: "failed", Summary: "Failed"}},
-			{},
-		} {
-			a.review = state
-			a.changed()
-			tt.Frame()
-			tt.Frame()
-			// At the narrowest, the mode gives way to the controls at the end.
-			if got, ok := tt.Find("Changes"); !ok || width > 640 && got != mode {
-				t.Fatalf("mode switch moved at %d: %v → %v", width, mode, got)
-			}
-		}
-		a.review = reviewState{running: true, phase: "Starting…", cancel: func() { cancelled = true }}
-		a.changed()
-		tt.Frame()
-		tt.Advance(12 * time.Second)
-		tt.Frame()
-		if !tt.HasText("Starting… 12s") {
-			t.Fatal("missing elapsed review time", tt.Texts())
-		}
-		a.review.phase = "Inspecting…"
-		a.changed()
-		tt.Frame()
-		tt.Frame() // the toolbar laid out for the stage's width
-		cancelled = false
-		if !tt.HasText("Inspecting… 12s") {
-			t.Fatal("no phase", tt.Texts())
-		}
-		if err := tt.Click("Stop Review"); err != nil || !cancelled {
-			t.Fatalf("progress button did not cancel: %v", err)
-		}
-		if got, ok := tt.Find("Changes"); !ok || width > 640 && got != mode {
-			t.Fatal("progress moved the mode switch")
-		}
-		a.review = reviewState{result: &review.Result{Verdict: "passed", Summary: "Passed"}}
-		a.lastCodex = codexReview
-		tt.Advance(time.Second)
-		tt.Frame()
-		if !tt.HasText("Passed") || tt.HasText("Inspecting… 13s") {
-			t.Fatal("completed review still shows progress", tt.Texts())
-		}
+	tt := ui.NewTester(withToolbar(func() *app { return a }, a.view), 1200, 800)
+	cancelled := false
+	a.review = reviewState{running: true, cancel: func() { cancelled = true }}
+	a.changed()
+	tt.Frame()
+	if !tt.HasText("Reviewing…") {
+		t.Fatal("no activity", tt.Texts())
+	}
+	if err := tt.Click("Stop Review"); err != nil {
+		t.Fatal(err)
+	}
+	if !cancelled {
+		t.Fatal("review did not cancel")
+	}
+	a.startPush() // a running review must not race a commit
+	if a.push.running {
+		t.Fatal("push started during review")
+	}
+	a.review = reviewState{}
+	a.changed()
+	tt.Frame()
+	a.review = reviewState{running: true, phase: "Starting…", cancel: func() { cancelled = true }}
+	a.changed()
+	tt.Frame()
+	tt.Advance(12 * time.Second)
+	tt.Frame()
+	if b := a.codexTool(); !tt.HasText("Starting…") || b.elapsed != "12s" {
+		t.Fatalf("missing elapsed review time: %+v, texts %q", b, tt.Texts())
+	}
+	a.review.phase = "Inspecting…"
+	a.changed()
+	tt.Frame()
+	cancelled = false
+	if b := a.codexTool(); !tt.HasText("Inspecting…") || b.elapsed != "12s" {
+		t.Fatalf("no phase: %+v, texts %q", b, tt.Texts())
+	}
+	if err := tt.Click("Stop Review"); err != nil || !cancelled {
+		t.Fatalf("progress button did not cancel: %v", err)
+	}
+	a.review = reviewState{result: &review.Result{Verdict: "passed", Summary: "Passed"}}
+	a.lastCodex = codexReview
+	tt.Advance(time.Second)
+	tt.Frame()
+	if !tt.HasText("Passed") || tt.HasText("Inspecting…") {
+		t.Fatal("completed review still shows progress", tt.Texts())
 	}
 }
 
@@ -188,7 +160,6 @@ func TestReviewSnapshot(t *testing.T) {
 	conv.Turns[0].Review = &result
 	tt := ui.NewTester(a.view, 1280, 800)
 	tt.SetScale(2)
-	tt.SetTitleBar(ui.TitleBar{Height: titleBarHeight, Left: 68})
 	for _, dark := range []bool{false, true} {
 		tt.SetDark(dark)
 		settle(tt)
@@ -196,7 +167,7 @@ func TestReviewSnapshot(t *testing.T) {
 		if dark {
 			suffix = "-dark.png"
 		}
-		save(t, out+suffix, trafficLights(tt.Image(), 2))
+		save(t, out+suffix, tt.Image())
 	}
 }
 

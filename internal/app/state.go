@@ -81,12 +81,20 @@ func (a *app) when(cond func() bool, then func(), otherwise ...func()) {
 // bound returns a signal for a control over a field of the state: it
 // follows get, and what the user sets it to goes to set.
 func bound[T comparable](a *app, get func() T, set func(T)) *ui.Signal[T] {
+	return following(on(a, get), func(v T) {
+		set(v)
+		a.changed()
+	})
+}
+
+// following returns a signal for a control, which follows get, what the
+// user sets it to going to set.
+func following[T comparable](get func() T, set func(T)) *ui.Signal[T] {
 	sig := ui.NewSignal(get())
-	ui.Watch(on(a, get), func(v, _ T) { sig.Set(v) })
+	ui.Watch(get, func(v, _ T) { sig.Set(v) })
 	ui.Watch(sig.Get, func(v, _ T) {
 		if v != get() {
 			set(v)
-			a.changed()
 		}
 	})
 	return sig

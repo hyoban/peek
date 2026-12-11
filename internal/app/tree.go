@@ -237,8 +237,8 @@ func (t *pathTree) set(f folded) {
 
 // replace replaces the tree with another of mostly the same paths, as
 // another commit's files, keeping open the folders open in both and the
-// item chosen chosen where the new tree has it, so that the rows show
-// at once as they were rather than closed and unchosen for a pass.
+// item chosen chosen where the new tree has it, so that the rows stay as
+// they were.
 func (t *pathTree) replace(f folded) {
 	saved := t.savedGen == t.gen
 	opened, chosen := t.open.PeekKeys(), t.chosen()
@@ -382,14 +382,6 @@ func (t *pathTree) isDir(p string) bool { return t.dirs[p] != nil && !t.nested[p
 func (t *pathTree) has(p string) bool {
 	_, ok := t.labels[p]
 	return ok && !t.isDir(p)
-}
-
-func (t *pathTree) openAll() {
-	for dir := range t.dirs {
-		if dir != "" {
-			t.open.Add(dir)
-		}
-	}
 }
 
 // files returns the tree's files in the order its rows list them, every

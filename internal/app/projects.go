@@ -37,8 +37,9 @@ type projects struct {
 	win    *mygo.Window // the window, which shows the project shown; nil while closed and in tests
 	bar    *menuBar     // the item in the menu bar, nil in tests
 	badge  int          // the count on the Dock icon
-	// next is the project of the group to show from the next pass on, as
-	// the user chose a file of it in the sidebar.
+	// next is the project of the group to show once the change that asked
+	// for it is done (showNext), as the user chose a file of it in the
+	// sidebar.
 	next *app
 	// entries are the history's entry each repository showed last
 	// (entries.go).

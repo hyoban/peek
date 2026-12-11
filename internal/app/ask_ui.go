@@ -1,7 +1,6 @@
 package app
 
 import (
-	"cmp"
 	"peek/internal/review"
 	"strings"
 	"time"
@@ -37,7 +36,6 @@ type askState struct {
 	focus    bool
 	open     bool
 	text     string
-	button   ui.Element // the toolbar's button, under which the popover shows
 }
 
 // codexResult tells which of Codex's results came last.
@@ -164,7 +162,7 @@ func (a *app) sendAsk() {
 		return
 	}
 	s, text := a.ask, a.ask.text
-	a.ask = askState{template: -1, button: a.ask.button}
+	a.ask = askState{template: -1}
 	a.start(&s, text)
 }
 
@@ -244,34 +242,15 @@ func (a *app) codexTool() toolButton {
 	return b
 }
 
-// codexButton is the toolbar's button of Codex in the view, where
-// AppKit's toolbar does not show.
-func (a *app) codexButton() {
-	a.when(a.codexRunning, func() { a.drawTool(a.codexTool) }, func() {
-		a.ask.button = ui.Button(on(a, func() string { return cmp.Or(a.codexTool().label, "Ask Codex") })).Style(style.NoShrink(true)).Label("Ask Codex").
-			Tooltip(on(a, func() string { return a.codexTool().tooltip })).OnClick(a.do(func() { a.codexTool().click() }))
-		if !a.native() {
-			ui.Popover(a.ask.button, boundTo(a, &a.ask.open), func(ui.Element) { a.askPanel() })
-		}
-	})
-}
-
 // askWidth is the width of the popover's content.
 const askWidth = 400
 
 // askPopover shows the popover under the toolbar's button in an
-// NSPopover, where there are windows, as the branch switcher.
+// popover, as the branch switcher.
 func (a *app) askPopover() {
-	if !a.native() {
-		return // in a popover of the view's (codexButton)
-	}
 	a.popover(&a.askPopoverWin, boundTo(a, &a.ask.open), func() mygo.Rectangle {
-		if a.nativeBar {
-			r, _ := a.win.ToolbarItemBounds("codex")
-			return r
-		}
-		b := a.ask.button.Bounds()
-		return mygo.Rectangle{X: int(b.X), Y: int(b.Y), Width: int(b.W), Height: int(b.H)}
+		r, _ := a.win.ToolbarItemBounds("codex")
+		return r
 	}, askWidth+2*popoverPadding, a.askPanel)
 }
 

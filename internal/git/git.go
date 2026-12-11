@@ -595,16 +595,10 @@ func parseNameStatus(out string) []Change {
 	return changes
 }
 
-// FileTexts returns the text of a file a change touches before and after
-// the commit, the work tree's on disk for the uncommitted changes, and at
-// the base and the head of a Range.
-func FileTexts(repo, hash string, ch Change) (before, after string) {
-	before, after, _ = FileTextsAtMost(repo, hash, ch, 0)
-	return before, after
-}
-
-// FileTextsAtMost is FileTexts, both read at once, or ErrTooLarge where
-// either is longer than limit bytes; 0 for no limit.
+// FileTextsAtMost returns the text of a file a change touches before and
+// after the commit, the work tree's on disk for the uncommitted changes,
+// and at the base and the head of a Range, or ErrTooLarge where either is
+// longer than limit bytes; 0 for no limit.
 func FileTextsAtMost(repo, hash string, ch Change, limit int) (before, after string, err error) {
 	parent := hash + "^"
 	if hash == Worktree {

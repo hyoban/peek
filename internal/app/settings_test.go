@@ -9,6 +9,7 @@ import (
 
 	"peek/internal/testutil"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -107,19 +108,20 @@ func TestCodeThemeAsChosen(t *testing.T) {
 	if s := readSettings(dir); s.CodeTheme != "" {
 		t.Errorf("theme %q, want the default for one not offered", s.CodeTheme)
 	}
-	if codeTheme("Nonesuch", false) != codeTheme("", false) {
+	if codeTheme("Nonesuch") != codeTheme("") {
 		t.Error("a theme not offered isn't the default's")
 	}
 	for _, ch := range codeThemeChoices[1:] {
-		light, dark := codeTheme(ch.name, false), codeTheme(ch.name, true)
-		if light == dark || light.Text == dark.Text {
-			t.Errorf("%s the same light and dark", ch.name)
+		ct := codeTheme(ch.name)
+		light, dark := (&ui.Theme{}).Resolve(ct.Text), (&ui.Theme{Dark: true}).Resolve(ct.Text)
+		if light != style.Hex(ch.text.light) || dark != style.Hex(ch.text.dark) {
+			t.Errorf("%s text %v in light and %v in dark, want %v", ch.name, light, dark, ch.text)
 		}
-		if got := light.TokenColor(editor.TokenKeyword); got == light.Text {
+		if ct.TokenColor(editor.TokenKeyword) == ct.Text {
 			t.Errorf("%s keywords in the text's color", ch.name)
 		}
-		if got := dark.TokenColor(editor.TokenPunctuation); got != dark.Text {
-			t.Errorf("%s punctuation %v, want the text's %v", ch.name, got, dark.Text)
+		if got := ct.TokenColor(editor.TokenPunctuation); got != ct.Text {
+			t.Errorf("%s punctuation %v, want the text's %v", ch.name, got, ct.Text)
 		}
 	}
 }

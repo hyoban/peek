@@ -26,7 +26,7 @@ func TestRemoveWorktree(t *testing.T) {
 	p := &projects{apps: map[string]*app{}, inline: true}
 	p.open(other)
 	p.open(repo)
-	tt := ui.NewTester(p.view, 1200, 800)
+	tt := ui.NewTester(withToolbar(p.shownApp, p.view), 1200, 800)
 	settle(tt)
 	if err := tt.Click("Switch Branch"); err != nil {
 		t.Fatal(err)

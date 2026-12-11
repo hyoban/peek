@@ -126,9 +126,9 @@ func TestBranchBase(t *testing.T) {
 	if want := []Change{{Status: "M", Old: "main.go", Path: "main.go", Added: 1, Deleted: 1}, {Status: "A", Old: "run.go", Path: "run.go", Added: 3}}; !slices.Equal(changes, want) {
 		t.Errorf("LoadChanges = %+v; want %+v", changes, want)
 	}
-	before, after := FileTexts(repo, hash, changes[0])
+	before, after, _ := FileTextsAtMost(repo, hash, changes[0], 0)
 	if before != "package main\n\nfunc main() {}\n" || after != "package main\n\nfunc main() { run() }\n" {
-		t.Errorf("FileTexts = %q, %q", before, after)
+		t.Errorf("FileTextsAtMost = %q, %q", before, after)
 	}
 	if patch, err := Patch(repo, hash, changes[1], 1<<20); err != nil || !strings.Contains(patch, "+func run() {}") {
 		t.Errorf("Patch = %q, %v", patch, err)

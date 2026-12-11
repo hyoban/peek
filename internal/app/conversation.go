@@ -206,35 +206,6 @@ func (a *app) showNavigator(n int) {
 	}
 }
 
-// navigatorBar is the row of the sidebar's navigators where AppKit's
-// toolbar does not show them (chooseNavigator): the files and the
-// conversations with Codex, as Xcode's navigator bar, a capsule of
-// symbols, the one shown raised.
-func (a *app) navigatorBar() {
-	if a.nativeBar {
-		return
-	}
-	ui.Row().Style(s.NoShrink(true), s.Width(s.Fill), s.Padding(sp(1), sp(2))).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceAround), s.Padding(2), s.Radius(999), s.Background(s.Palette.Text.Alpha(0.06))).Children(func() {
-			for _, nav := range []struct {
-				n     int
-				label string
-				icon  glyph
-			}{{navFiles, "File Navigator", folderIcon}, {navConversations, "Conversation Navigator", commentIcon}} {
-				shown := on(a, func() bool { return a.navigator == nav.n })
-				b := ui.ButtonBase().Style(s.Grow(1), s.Height(24), s.Radius(999), s.Align(s.Center), s.Justify(s.Center), s.Dynamic(func() s.Attr {
-					if shown() {
-						return s.Of(s.Background(s.Palette.Text.Alpha(0.1)), s.TextColor(s.Palette.Text))
-					}
-					return s.TextColor(s.Palette.TextMuted)
-				})).Label(nav.label).Tooltip(nav.label).Selected(shown)
-				b.Children(func() { nav.icon.show(15) })
-				b.OnClick(a.do(func() { a.showNavigator(nav.n) }))
-			}
-		})
-	})
-}
-
 // capsuleButton is a button as Xcode's navigators head their lists with,
 // New Conversation's: a capsule of the control's fill.
 func capsuleButton(label string) ui.Element {

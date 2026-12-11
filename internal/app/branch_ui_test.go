@@ -159,7 +159,7 @@ func TestSwitcherOpensWorktree(t *testing.T) {
 
 	p := &projects{apps: map[string]*app{}, inline: true}
 	p.open(repo)
-	tt := ui.NewTester(p.view, 1200, 800)
+	tt := ui.NewTester(withToolbar(p.shownApp, p.view), 1200, 800)
 	settle(tt)
 	if err := tt.Click("Switch Branch"); err != nil {
 		t.Fatal(err)
@@ -188,7 +188,7 @@ func TestSwitcherOpensPullRequestWorktree(t *testing.T) {
 
 	p := &projects{apps: map[string]*app{}, inline: true}
 	p.open(repo)
-	tt := ui.NewTester(p.view, 1200, 800)
+	tt := ui.NewTester(withToolbar(p.shownApp, p.view), 1200, 800)
 	settle(tt)
 	if err := tt.Click("Switch Branch"); err != nil {
 		t.Fatal(err)
@@ -325,17 +325,8 @@ func TestCopyBranchName(t *testing.T) {
 
 	p := &projects{apps: map[string]*app{}, inline: true}
 	p.open(repo)
-	tt := ui.NewTester(p.view, 1200, 800)
+	tt := ui.NewTester(withToolbar(p.shownApp, p.view), 1200, 800)
 	settle(tt)
-	if err := tt.RightClick("Switch Branch"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.ChooseMenuItem("Copy Branch Name"); err != nil {
-		t.Fatal(err)
-	}
-	if got := tt.Clipboard(); got != "main" {
-		t.Fatalf("clipboard %q, want the branch checked out", got)
-	}
 	if err := tt.Click("Switch Branch"); err != nil {
 		t.Fatal(err)
 	}

@@ -70,7 +70,7 @@ func TestAnswerUI(t *testing.T) {
 		t.Fatalf("follow-up prompt %q", got)
 	}
 	// The files show again in their navigator.
-	if err := tt.Click("File Navigator"); err != nil {
+	if err := tt.Click("Navigator: Files"); err != nil {
 		t.Fatal(err)
 	}
 	if a.shownConversation() != nil || tt.HasText("Only docs.") {
@@ -164,7 +164,7 @@ func TestStartInConversation(t *testing.T) {
 	repo := testutil.Repo(t)
 	testutil.FakeReviewCodex(t, `{"answer":"A summary."}`)
 	a, tt := testApp(t, repo, nil)
-	if err := tt.Click("Conversation Navigator"); err != nil {
+	if err := tt.Click("Navigator: Conversations"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tt.Click("New Conversation"); err != nil {
@@ -197,7 +197,7 @@ func TestDeleteConversationUI(t *testing.T) {
 	for _, title := range []string{"Second", "First"} {
 		a.conversations = append(a.conversations, &conversation{ID: title, Title: title, Turns: []*turn{{Request: title, Answer: "Done."}}})
 	}
-	if err := tt.Click("Conversation Navigator"); err != nil {
+	if err := tt.Click("Navigator: Conversations"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tt.RightClick("Second"); err != nil {
