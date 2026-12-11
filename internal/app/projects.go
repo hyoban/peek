@@ -736,9 +736,12 @@ func showOrHide(shown bool, pane string) string {
 	return "Show " + pane
 }
 
-// findable reports whether a text shows to find in: the file open, or
-// the diff at the top of the changes.
+// findable reports whether a text shows to find in: the terminal with the
+// focus, the file open, or the diff at the top of the changes.
 func (a *app) findable() bool {
+	if a.terminal.finding() {
+		return true
+	}
 	if a.mode == modeFiles {
 		return a.code != nil && !a.previewing()
 	}
@@ -750,6 +753,10 @@ func (a *app) findable() bool {
 // menu's Find items do in the editor with the focus.
 func (a *app) find(cmd editor.Command) {
 	if !a.findable() {
+		return
+	}
+	if a.terminal.finding() {
+		a.findInTerminal(cmd)
 		return
 	}
 	if a.mode == modeFiles {

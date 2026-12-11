@@ -21,6 +21,7 @@ import (
 	"peek/internal/review"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -218,7 +219,7 @@ func newApp(repo string) *app {
 		ask:          askState{template: -1},
 		compose:      askState{template: -1},
 		convRow:      -1,
-		terminal:     terminalState{height: 240},
+		terminal:     terminalState{height: 240, find: terminalFind{status: ui.NewSignal(terminal.SearchStatus{})}},
 	}
 }
 
@@ -1542,9 +1543,7 @@ func (a *app) loadText(hash, p string) {
 				a.code, a.picture, a.codeNote, a.preview = code, picture, note, preview
 				a.codePath, a.codeHash = p, hash
 				a.restoreCaret(p)
-				if hash == git.Worktree {
-					a.placeCaret(p, code)
-				}
+				a.placeCaret(hash, p, code)
 			}
 		}
 	})

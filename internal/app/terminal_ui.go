@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,21 +24,33 @@ const minTerminal, minAboveTerminal = 100, 160
 // area: its shell, in the repository, started as the terminal first shows
 // and ended with the project, or by itself, which hides the terminal.
 type terminalState struct {
-	term   *terminal.Terminal
-	err    string  // why the shell did not start
-	size   float32 // the font's, as the text scales
-	focus  bool    // to take the keyboard focus once it shows
-	height float32 // the terminal's, which the window's resizing keeps
-	shown  bool
-	// at is where the file a Command+click opens is to show its caret.
+	term    *terminal.Terminal
+	err     string  // why the shell did not start
+	size    float32 // the font's, as the text scales
+	focus   bool    // to take the keyboard focus once it shows
+	height  float32 // the terminal's, which the window's resizing keeps
+	shown   bool
+	focused bool // the terminal, or its find bar, has the keyboard focus
+	find    terminalFind
+	// at is where the file a link opens is to show its caret.
 	at *terminalPlace
 }
 
-// terminalPlace is a file the terminal printed, with its line and column,
-// from 1, 0 for none.
+// terminalPlace is a file the terminal printed, or a preview links to,
+// with its line and column, from 1, 0 for none.
 type terminalPlace struct {
+	hash      string // the commit whose file it is
 	path      string
 	line, col int
+}
+
+// terminalFind is the terminal's find bar, which keeps what it last
+// looked for.
+type terminalFind struct {
+	open   bool
+	focus  bool // the bar's field is to take the keyboard focus
+	query  string
+	status *ui.Signal[terminal.SearchStatus] // how the search goes
 }
 
 // toggleTerminal shows or hides the terminal, which takes the keyboard
@@ -46,6 +59,109 @@ func (a *app) toggleTerminal() {
 	t := &a.terminal
 	t.shown = !t.shown
 	t.focus = t.shown
+	if !t.shown {
+		a.endTerminalFind()
+	}
+}
+
+// finding reports whether the terminal is what the Edit menu's Find items
+// find in: it has the keyboard focus.
+func (t *terminalState) finding() bool { return t.shown && t.focused && t.term != nil }
+
+// findInTerminal runs a command of finding in the terminal. The next match
+// is the one above, toward older output, as in Ghostty: the newest is
+// found first. The terminal doesn't tell its selection, to find it.
+func (a *app) findInTerminal(cmd editor.Command) {
+	t := &a.terminal
+	switch cmd {
+	case editor.Find:
+		t.find.open, t.find.focus = true, true
+		t.term.Search(t.find.query)
+	case editor.FindNext, editor.FindPrevious:
+		t.term.Search(t.find.query) // again, once the bar closed
+		t.find.open = t.find.open || t.find.query != ""
+		if cmd == editor.FindNext {
+			t.term.SearchNext()
+		} else {
+			t.term.SearchPrevious()
+		}
+	}
+}
+
+// endTerminalFind closes the terminal's find bar, and ends its highlights.
+func (a *app) endTerminalFind() {
+	t := &a.terminal
+	t.find.open = false
+	if t.term != nil {
+		t.term.EndSearch()
+	}
+}
+
+// terminalFindBar is the terminal's find bar, over its top right corner as
+// the code's is.
+func (a *app) terminalFindBar() {
+	f := &a.terminal.find
+	query := bound(a, func() string { return f.query }, func(q string) {
+		f.query = q
+		a.terminal.term.Search(q)
+	})
+	found := func() bool { return f.status.Get().Total > 0 }
+	done := func() {
+		a.endTerminalFind()
+		a.terminal.focus = true
+	}
+	ui.Row().Role(ui.RoleGroup).Label("Find in Terminal").Style(
+		s.Position(s.Absolute), s.Top(6), s.Right(14), s.Align(s.Center), s.Gap(4), s.Padding(6), s.Cursor(s.CursorDefault),
+		s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(radius),
+		s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: s.RGBA(0, 0, 0, 0.18)}),
+	).OnPointer(func(ui.PointerEvent) {}).Children(func() {
+		in := ui.TextInput(query)
+		in.Placeholder("Find").OnTextKey(func(k ui.TextKey) bool {
+			switch {
+			case k.Key == ui.KeyEnter && k.Mods == 0:
+				a.findInTerminal(editor.FindNext)
+			case k.Key == ui.KeyEnter && k.Mods == ui.Shift:
+				a.findInTerminal(editor.FindPrevious)
+			case k.Key == ui.KeyEscape && k.Mods == 0:
+				done()
+			default:
+				return false
+			}
+			a.changed()
+			return true
+		}).Label("Find in Terminal").Style(s.Width(220), s.MinWidth(0), s.MinHeight(24), s.Padding(3, 6), s.FontSize(12))
+		a.each(func() {
+			if f.focus {
+				f.focus = false
+				in.SetTextSelection(0, len(f.query))
+				in.Focus()
+			}
+		})
+		ui.Text(func() string {
+			switch st := f.status.Get(); {
+			case st.Text == "" || st.Total == 0 && st.Searching:
+				return ""
+			case st.Total == 0:
+				return "No matches"
+			case st.Selected == 0: // none yet, or the one that was is gone
+				return fmt.Sprintf("%d found", st.Total)
+			default:
+				return fmt.Sprintf("%d of %d", st.Selected, st.Total)
+			}
+		}).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.MinWidth(64), s.NoWrap(true)).Role(ui.RoleStatus)
+		for _, b := range []struct {
+			name string
+			turn float32
+			cmd  editor.Command
+		}{{"Next Match", 180, editor.FindNext}, {"Previous Match", 0, editor.FindPrevious}} {
+			button := ui.ButtonBase().Style(s.Width(22), s.Height(22), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(5), s.TextColor(s.Palette.TextMuted)).
+				Label(b.name).Tooltip(b.name).Disabled(func() bool { return !found() })
+			flat(button, nil)
+			button.Children(func() { chevronIcon.show(12).Style(s.Rotate(b.turn)) }).
+				OnClick(a.do(func() { a.findInTerminal(b.cmd) }))
+		}
+		ui.Button("Done").Style(s.Padding(2, 8), s.MinHeight(22), s.FontSize(12)).OnClick(a.do(done))
+	})
 }
 
 // terminalTip is the tooltip of the terminal's button, which tells its
@@ -88,7 +204,19 @@ func (a *app) withTerminal(pane func()) {
 						emptyNote(on(a, func() string { return t.err }))
 						return
 					}
-					view := terminal.View(term).Style(s.Width(s.Fill), s.Height(s.Fill))
+					pane := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))
+					var view ui.Element
+					pane.Children(func() {
+						view = terminal.View(term).Style(s.Width(s.Fill), s.Height(s.Fill))
+						a.when(func() bool { return t.find.open }, a.terminalFindBar)
+					})
+					// The Edit menu's Find items follow the focus.
+					ui.Watch(pane.FocusWithin, func(focused, _ bool) {
+						if t.focused != focused {
+							t.focused = focused
+							a.changed()
+						}
+					})
 					a.each(func() {
 						if t.focus {
 							t.focus = false
@@ -138,6 +266,10 @@ func (a *app) startTerminal(size float32) {
 	term, err := terminal.New(terminal.Options{
 		Dir:  a.repo,
 		Font: terminal.Font{Size: size},
+		// zsh's prompt would leave pieces of itself behind as the window's
+		// columns resize the terminal.
+		ShellIntegration: true,
+		OnSearch:         a.terminal.find.status.Set,
 		OpenLink: func(link string) bool {
 			opened := a.openTerminalLink(term, link)
 			a.changed()
@@ -151,6 +283,7 @@ func (a *app) startTerminal(size float32) {
 			}
 			a.update(func() {
 				if a.terminal.term == term {
+					a.endTerminalFind()
 					a.terminal.term, a.terminal.shown = nil, false
 					term.Close()
 				}
@@ -255,6 +388,7 @@ func repoPath(repo, p string) (string, bool) {
 func (a *app) openWorktreeFile(place terminalPlace) {
 	a.cancelNavigation()
 	a.mode, a.navigator = modeFiles, navFiles
+	place.hash = git.Worktree
 	a.terminal.at = &place
 	if a.commitRow == 0 && a.loadedRow == 0 && a.filesFor == 0 {
 		// A file the files do not list, as one git ignores, by its path.
@@ -267,11 +401,11 @@ func (a *app) openWorktreeFile(place terminalPlace) {
 	a.openFile = place.path
 }
 
-// placeCaret puts the caret where the terminal's link pointed, once the
-// text of its file shows, and gives the text the keyboard focus.
-func (a *app) placeCaret(p string, code *editor.State) {
+// placeCaret puts the caret where the link pointed, once the text of its
+// file shows, and gives the text the keyboard focus.
+func (a *app) placeCaret(hash, p string, code *editor.State) {
 	at := a.terminal.at
-	if at == nil || code == nil || (at.path != p && a.sourcePath(at.path) != p) {
+	if at == nil || code == nil || at.hash != hash || (at.path != p && a.sourcePath(at.path) != p) {
 		return
 	}
 	a.terminal.at = nil

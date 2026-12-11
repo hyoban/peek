@@ -9,6 +9,7 @@ import (
 	"peek/internal/testutil"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 func TestParsePlace(t *testing.T) {
@@ -85,5 +86,72 @@ func TestTerminalLinkOpensFile(t *testing.T) {
 	}
 	if a.openTerminalLink(nil, filepath.Join(repo, "missing.go")) {
 		t.Error("a missing file opened")
+	}
+}
+
+// Find looks through the terminal while it has the focus, the newest match
+// first, and through the text otherwise.
+func TestTerminalFind(t *testing.T) {
+	a, tt := testApp(t, testutil.Repo(t), nil)
+	defer a.closeTerminal()
+	settle(tt)
+	if err := tt.Click("Show Terminal"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if !a.terminal.finding() {
+		t.Fatal("the terminal shows without the focus")
+	}
+	a.terminal.term.Feed([]byte(strings.Repeat("a needle\r\nhay\r\n", 60)))
+	status := func(selected, total int) {
+		t.Helper()
+		settle(tt)
+		if st := a.terminal.find.status.Peek(); st.Selected != selected || st.Total != total {
+			t.Errorf("found %+v, want %d of %d", st, selected, total)
+		}
+	}
+	a.find(editor.Find)
+	a.changed()
+	settle(tt)
+	if !tt.HasText("Done") || !a.terminal.finding() {
+		t.Fatalf("no find bar with the focus, texts %q", tt.Texts())
+	}
+	tt.Type("needle")
+	status(1, 60)
+	if !tt.HasText("1 of 60") {
+		t.Errorf("texts %q, want 1 of 60", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEnter)
+	status(2, 60)
+	tt.Key(ui.Shift, ui.KeyEnter)
+	status(1, 60)
+	if err := tt.Click("Next Match"); err != nil {
+		t.Fatal(err)
+	}
+	status(2, 60)
+	if a.find(editor.Find); !a.terminal.find.open {
+		t.Error("Find closed the bar")
+	}
+	a.changed()
+	settle(tt)
+	// The field's text is chosen, to type over.
+	tt.Type("absent")
+	status(0, 0)
+	if !tt.HasText("No matches") {
+		t.Errorf("texts %q, want No matches", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	if a.terminal.find.open || tt.HasText("No matches") || a.terminal.term.SearchStatus().Text != "" {
+		t.Error("Escape did not end finding")
+	}
+	if !a.terminal.finding() {
+		t.Error("Escape did not give the terminal the focus back")
+	}
+	// Hidden, it leaves Find to the text.
+	a.do(a.toggleTerminal)()
+	settle(tt)
+	if a.terminal.finding() {
+		t.Error("Find looks through a hidden terminal")
 	}
 }
