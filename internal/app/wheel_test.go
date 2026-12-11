@@ -29,3 +29,26 @@ func TestSlantedSwipeKeepsDiffsInPlace(t *testing.T) {
 		t.Error("the diffs moved sideways under a sideways swipe")
 	}
 }
+
+// The diffs are as far down as they were scrolled, past files as high as
+// they are: each file scrolled to changes the state, and the list gone over
+// anew for it would forget the heights, take its end to be elsewhere, and
+// leave a touchpad pulling at an end it isn't at.
+func TestDiffsKeepTheirHeights(t *testing.T) {
+	repo := testutil.Repo(t)
+	for i, lines := range []int{300, 2, 200, 1, 2, 1} {
+		os.WriteFile(filepath.Join(repo, string(rune('a'+i))+".go"), []byte("package main\n"+strings.Repeat("var x = 1\n", lines)), 0o644)
+	}
+	a, tt := testApp(t, repo, nil)
+	const notches, notch = 50, 120
+	for range notches {
+		tt.Wheel(ui.Point{X: 600, Y: 400}, 0, notch, true, 0)
+	}
+	settle(tt)
+	if a.file != "c.go" {
+		t.Fatalf("scrolled to %s, not c.go", a.file)
+	}
+	if y := a.diffScroll.Y(); y != notches*notch {
+		t.Errorf("scrolled down %d, the diffs are at %v", notches*notch, y)
+	}
+}

@@ -374,7 +374,12 @@ func (a *app) diffPane() {
 // diffsView is the list of the stacked diffs, where it was before another
 // mode showed.
 func (a *app) diffsView() {
-	list := ui.List(on(a, a.diffItems), func(it diffItem) diffRowKey { return it.key }, func(it diffItem, _ ui.ListRow) {
+	// The same rows are not given again as the rest of the state changes,
+	// as the file chosen does while the diffs scroll: the list forgets how
+	// high its rows are with rows given, and a touchpad scrolling it then
+	// pulls at an end it isn't at.
+	rows := ui.NewMemoFunc(on(a, a.diffItems), slices.Equal[[]diffItem])
+	list := ui.List(rows, func(it diffItem) diffRowKey { return it.key }, func(it diffItem, _ ui.ListRow) {
 		switch {
 		case it.d == nil:
 			a.commitMessage()
