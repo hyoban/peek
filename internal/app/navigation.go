@@ -278,6 +278,9 @@ func (a *app) visit(target filePlace, step int) {
 				a.code.SetScrollY(target.scroll)
 			}
 			a.picture, a.preview, a.codeNote = nil, nil, ""
+			if isMarkdown(target.path) {
+				a.preview = a.newPreview(git.Worktree, target.path, text)
+			}
 			a.showFileInTree(target.path)
 			n.focus = true
 		}

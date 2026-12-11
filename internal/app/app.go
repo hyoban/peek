@@ -188,6 +188,7 @@ type app struct {
 	picture            ui.ImageSource // the file's picture, in place of code
 	codeNote           string         // why the text does not show
 	preview            *mdPreview     // a Markdown file's, beside its code
+	anchor             previewAnchor  // the heading the preview to load shows first
 	// previewed is the Markdown files shown as their previews, their
 	// sources showing by default.
 	previewed map[string]bool
@@ -1285,7 +1286,7 @@ func (a *app) codePane() {
 				case b.code == nil:
 					emptyNote("No file selected")
 				case b.preview != nil:
-					previewView(b.preview)
+					a.previewView(b.preview)
 				default:
 					ui.Watch(func() *editor.Theme {
 						a.rev.Get()
@@ -1405,8 +1406,8 @@ func (a *app) openInFiles(hash, p string) bool {
 	if p == "" || (!a.allTree.has(p) && !(hash == git.Worktree && filepath.IsAbs(p))) {
 		return false
 	}
+	a.openFile = p // first, for the tree's choice not to load it too
 	a.showFileInTree(p)
-	a.openFile = p
 	a.loadText(hash, p)
 	return true
 }

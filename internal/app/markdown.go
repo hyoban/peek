@@ -5,6 +5,8 @@ import (
 	"maps"
 	"net/url"
 	"path"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -34,12 +36,20 @@ type mdPreview struct {
 	read map[string]string
 	repo string
 	hash string
+	path string
+	// anchor is the heading to show first, of the link that opened the
+	// file, "" for its top.
+	anchor string
 }
 
 // newPreview is the preview of the Markdown file of the commit, its
 // pictures read from the commit too.
 func (a *app) newPreview(hash, p, text string) *mdPreview {
-	md := &mdPreview{text: text, pictures: map[string]ui.ImageSource{}, read: map[string]string{}, repo: a.repo, hash: hash}
+	md := &mdPreview{text: text, pictures: map[string]ui.ImageSource{}, read: map[string]string{}, repo: a.repo, hash: hash, path: p}
+	if to := a.anchor; to.path == p && to.hash == hash {
+		md.anchor = to.anchor
+	}
+	a.anchor = previewAnchor{}
 	load := func(u string) (ui.ImageSource, error) {
 		pic, ok := picturePath(p, u)
 		if !ok {
@@ -62,6 +72,7 @@ func (a *app) newPreview(hash, p, text string) *mdPreview {
 		Theme:     &markdown.Theme{CodeFont: monoFamily},
 		WrapCode:  true,
 		LoadImage: load,
+		Anchor:    func() string { return md.anchor },
 		HTML: func(html string) {
 			a.htmlBlock(md, html, func(u string) {
 				a.background(func() func() {
@@ -92,23 +103,87 @@ func (md *mdPreview) stale(text string) bool {
 }
 
 // picturePath is the path of a picture the Markdown file links to, a
-// path within the repository: relative to the file, or to the root where
-// it starts with a slash.
+// path within the repository.
 func picturePath(file, link string) (string, bool) {
-	u, err := url.Parse(link)
-	if err != nil || u.Scheme != "" || u.Host != "" || u.Path == "" {
-		return "", false
-	}
-	p := u.Path
-	if strings.HasPrefix(p, "/") {
-		p = path.Clean(p[1:])
-	} else {
-		p = path.Join(path.Dir(file), p)
-	}
-	if p == ".." || strings.HasPrefix(p, "../") || !isPicture(p) {
+	p, _, ok := linkedPath(file, link)
+	if !ok || !isPicture(p) {
 		return "", false
 	}
 	return p, true
+}
+
+// linkedPath is the path within the repository the Markdown file links
+// to, relative to the file, or to the root where it starts with a slash,
+// and the link's fragment.
+func linkedPath(file, link string) (p, fragment string, ok bool) {
+	u, err := url.Parse(link)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.Path == "" {
+		return "", "", false
+	}
+	if strings.HasPrefix(u.Path, "/") {
+		p = path.Clean(u.Path[1:])
+	} else {
+		p = path.Join(path.Dir(file), u.Path)
+	}
+	if p == ".." || strings.HasPrefix(p, "../") {
+		return "", "", false
+	}
+	return p, u.Fragment, true
+}
+
+// previewAnchor is the heading a link to a file of the commit names, for
+// its preview to show first.
+type previewAnchor struct{ hash, path, anchor string }
+
+// lineFragment is a link's fragment that names a line, as GitHub's do.
+var lineFragment = regexp.MustCompile(`^L(\d+)(?:C(\d+))?(?:-|$)`)
+
+// followLink opens what a link of the preview goes to, and returns a note
+// where it can't: a page in the browser, a file of the repository in the
+// files, as of the commit shown, at its line or heading, and a folder in
+// the sidebar. A Markdown file opens as its preview, as it was read from
+// one, unless the link names a line.
+func (a *app) followLink(md *mdPreview, link string) string {
+	if ui.SafeToOpen(link) {
+		a.openURL(link)
+		return ""
+	}
+	p, fragment, ok := linkedPath(md.path, link)
+	if !ok {
+		return "Can’t Open Link"
+	}
+	if a.allTree.isDir(p) {
+		a.showTree, a.navigator = true, navFiles
+		a.allTree.open.Add(p)
+		a.allTree.show(p)
+		return ""
+	}
+	if !a.allTree.has(p) {
+		return "File Not Found"
+	}
+	if a.readableSource() {
+		n := &a.navigation
+		n.back, n.forward = appendPlace(n.back, a.filePlace()), nil
+	}
+	a.terminal.at = nil
+	line := lineFragment.FindStringSubmatch(fragment)
+	if line != nil {
+		at := &terminalPlace{hash: md.hash, path: p}
+		at.line, _ = strconv.Atoi(line[1])
+		at.col, _ = strconv.Atoi(line[2])
+		a.terminal.at = at
+	}
+	if isMarkdown(p) {
+		if a.previewed == nil {
+			a.previewed = map[string]bool{}
+		}
+		a.previewed[p] = line == nil
+		if line == nil {
+			a.anchor = previewAnchor{md.hash, p, fragment}
+		}
+	}
+	a.openInFiles(md.hash, p)
+	return ""
 }
 
 // previewing reports whether the file open shows its preview.
@@ -146,11 +221,23 @@ func (a *app) previewButton() {
 
 // previewView shows the Markdown as it reads, in a column no wider than
 // GitHub shows a README.
-func previewView(md *mdPreview) {
+func (a *app) previewView(md *mdPreview) {
+	c := ui.Current()
 	ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(sp(6), sp(8))).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(880)).Children(func() {
-				markdown.View(md.text, &md.opts)
+				var view *markdown.ViewElement
+				md.opts.OnLink = func(link string) {
+					if strings.HasPrefix(link, "#") {
+						view.ScrollToAnchor(link)
+						return
+					}
+					if note := a.followLink(md, link); note != "" {
+						c.Toast(note)
+					}
+					a.changed()
+				}
+				view = markdown.View(md.text, &md.opts)
 			})
 		})
 	})

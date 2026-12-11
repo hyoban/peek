@@ -630,6 +630,94 @@ func TestMarkdownPreview(t *testing.T) {
 	}
 }
 
+// Links in a preview go to the files, lines, headings and folders of the
+// commit, and pages to the browser.
+func TestPreviewLinks(t *testing.T) {
+	repo := testutil.Repo(t)
+	long := strings.Repeat("Text.\n\n", 80)
+	for p, text := range map[string]string{
+		"docs/new.md":       "# New\n\n[end](#the-end) [code](../main.go#L3) [other](a%20b/other.md#far) [folder](a%20b) [gone](gone.md) [site](https://example.com/x)\n\n" + long + "## The End\n",
+		"docs/a b/other.md": "# Other\n\n" + long + "## Far\n\n[root](/docs/new.md)\n\n" + long,
+	} {
+		p = filepath.Join(repo, p)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var pages []string
+	a, tt := testApp(t, repo, func(a *app) {
+		a.mode = modeFiles
+		a.openURL = func(u string) { pages = append(pages, u) }
+		a.previewed = map[string]bool{"docs/new.md": true}
+	})
+	a.allTree.show("docs/new.md")
+	settle(tt)
+	if !a.previewing() {
+		t.Fatal("no preview")
+	}
+	inView := func(s string) bool {
+		r, ok := tt.Find(s)
+		return ok && r.Y >= 0 && r.Y < 800
+	}
+	follow := func(link string) {
+		t.Helper()
+		a.preview.opts.OnLink(link)
+		settle(tt)
+	}
+
+	follow("https://example.com/x")
+	if !slices.Equal(pages, []string{"https://example.com/x"}) || a.openFile != "docs/new.md" {
+		t.Errorf("opened pages %q, file %q", pages, a.openFile)
+	}
+	for _, link := range []string{"javascript:alert(1)", "../../out.md", "file:///etc/hosts", "gone.md"} {
+		if follow(link); a.openFile != "docs/new.md" || len(pages) != 1 {
+			t.Errorf("%s opened %q, pages %q", link, a.openFile, pages)
+		}
+	}
+	if !tt.HasText("File Not Found") {
+		t.Errorf("texts %q, want File Not Found", tt.Texts())
+	}
+	if inView("The End") {
+		t.Fatal("the end shows before its link is followed")
+	}
+	links, ok := tt.Find("end code other folder gone site")
+	if !ok {
+		t.Fatalf("links not shown, texts %q", tt.Texts())
+	}
+	tt.ClickAt(ui.Point{X: links.X + 5, Y: links.Y + links.H/2})
+	settle(tt)
+	if !inView("The End") {
+		t.Error("a click on #the-end did not scroll to its heading")
+	}
+
+	// To another file's heading, as its preview, and back.
+	follow("a%20b/other.md#far")
+	if a.openFile != "docs/a b/other.md" || !a.previewing() || !inView("Far") {
+		t.Errorf("open %q, previewing %v, heading in view %v", a.openFile, a.previewing(), inView("Far"))
+	}
+	a.goBack(-1)
+	a.changed()
+	settle(tt)
+	if a.openFile != "docs/new.md" || !a.previewing() {
+		t.Errorf("back at %q, previewing %v, want docs/new.md's preview", a.openFile, a.previewing())
+	}
+	follow("a%20b")
+	if !a.allTree.open.Has("docs/a b") || a.allTree.chosen() != "docs/a b" {
+		t.Errorf("folder not shown, chosen %q", a.allTree.chosen())
+	}
+	follow("../main.go#L3")
+	if a.openFile != "main.go" || a.code == nil || a.code.CursorPos().Line != 2 {
+		t.Fatalf("open %q, want main.go at line 3", a.openFile)
+	}
+
+	if p, f, ok := linkedPath("docs/new.md", "/main.go#L3-L5"); p != "main.go" || f != "L3-L5" || !ok {
+		t.Errorf("linkedPath gave %q, %q, %v", p, f, ok)
+	}
+}
+
 func TestHTMLImages(t *testing.T) {
 	picture := `<p align="center">
 <picture>
