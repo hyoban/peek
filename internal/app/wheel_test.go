@@ -52,3 +52,25 @@ func TestDiffsKeepTheirHeights(t *testing.T) {
 		t.Errorf("scrolled down %d, the diffs are at %v", notches*notch, y)
 	}
 }
+
+// A diff is as high as its lines wrap at the window's width, not at the
+// one it had, which would leave room below it or cut it.
+func TestDiffHeightFollowsWidth(t *testing.T) {
+	repo := testutil.Repo(t)
+	long := "// " + strings.Repeat("a long comment that wraps ", 12) + "\n"
+	os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n\n"+strings.Repeat(long, 5)), 0o644)
+	a, tt := testApp(t, repo, nil)
+	fresh, freshTT := testApp(t, repo, nil)
+	for _, width := range []float32{1600, 1000, 1400} {
+		tt.Resize(width, 900)
+		settle(tt)
+		freshTT.Resize(width, 900)
+		settle(freshTT)
+		fresh.resetDiffs() // read anew at this width
+		fresh.changed()
+		settle(freshTT)
+		if got, want := a.diffList.ContentHeight(), fresh.diffList.ContentHeight(); got != want {
+			t.Errorf("%v wide, the diffs are %v high, and %v opened at that width", width, got, want)
+		}
+	}
+}
