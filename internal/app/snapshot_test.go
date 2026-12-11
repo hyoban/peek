@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -22,7 +23,7 @@ import (
 func TestSnapshot(t *testing.T) {
 	a, out := realApp(t)
 	if os.Getenv("PEEK_MODE") == "files" {
-		a.mode, a.modeChoice = modeFiles, modeFiles
+		a.mode = modeFiles
 	}
 	tt := ui.NewTester(a.view, 1280, 800)
 	tt.SetScale(2)
@@ -30,6 +31,7 @@ func TestSnapshot(t *testing.T) {
 	settle(tt)
 	if row, err := strconv.Atoi(os.Getenv("PEEK_COMMIT")); err == nil {
 		a.commitRow = row
+		a.changed()
 		settle(tt)
 	}
 	if p := os.Getenv("PEEK_FILE"); p != "" {
@@ -41,7 +43,7 @@ func TestSnapshot(t *testing.T) {
 		settle(tt)
 	}
 	if os.Getenv("PEEK_SCROLL") != "" {
-		a.diffList.ScrollTo(headerRow(1)+1, ui.Start)
+		a.diffList.ScrollTo(headerRow(1)+1, s.Start)
 		settle(tt)
 	}
 	for _, dark := range []bool{false, true} {

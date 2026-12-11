@@ -1,9 +1,11 @@
 package app
 
 import (
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,54 +23,100 @@ var (
 // Contrast.
 type colors [4]string
 
-func system(c *ui.Context, sc colors) ui.Color {
-	i := 0
-	if c.Theme().Dark {
-		i = 1
+// systemColors are the colors made of those, plain and with Increase
+// Contrast, each once.
+var systemColors sync.Map
+
+// system is the color, which follows the window's appearance; a binding
+// reading it follows Increase Contrast too.
+func system(sc colors) style.Color {
+	pair, ok := systemColors.Load(sc)
+	if !ok {
+		pair, _ = systemColors.LoadOrStore(sc, [2]style.Color{
+			style.LightDark(style.Hex(sc[0]), style.Hex(sc[1])),
+			style.LightDark(style.Hex(sc[2]), style.Hex(sc[3])),
+		})
 	}
-	if c.Preferences().HighContrast {
-		i += 2
+	if highContrast() {
+		return pair.([2]style.Color)[1]
 	}
-	return ui.Hex(sc[i])
+	return pair.([2]style.Color)[0]
+}
+
+// moreContrast is the desktop's Increase Contrast, which bindings read: the
+// context of the window, which knows it, is not theirs to ask for. The
+// theme of each window (windowTheme) keeps it.
+var moreContrast = ui.NewSignal(false)
+
+// highContrast reports whether the desktop asks for more contrast.
+func highContrast() bool { return moreContrast.Get() }
+
+// textColor colors text in the system color, with Increase Contrast too.
+func textColor(sc colors) style.Attr {
+	return style.TextColor(func() style.Color { return system(sc) })
 }
 
 // statusColor colors a change as Xcode's source control does.
-func statusColor(c *ui.Context, s string) ui.Color {
+func statusColor(s string) style.Color {
 	switch s {
 	case "A":
-		return system(c, systemGreen)
+		return system(systemGreen)
 	case "D":
-		return system(c, systemRed)
+		return system(systemRed)
 	case "R", "C":
-		return system(c, systemPurple)
+		return system(systemPurple)
 	}
-	return system(c, systemOrange)
+	return system(systemOrange)
 }
 
 // flat gives a borderless button the face of its state, as toolbars'
 // items have: pressed, or down where it holds a popover open, and nothing
 // under the pointer.
-func flat(b ui.Element, t *ui.Theme, down bool) {
-	if down || b.Pressed() {
-		b.Background(t.SurfacePressed)
+func flat(b ui.Element, down func() bool) ui.Element {
+	b.Style(style.Pressed(style.Background(style.Palette.SurfacePressed)))
+	if down != nil {
+		b.Style(style.Background(func() style.Color {
+			if down() {
+				return style.Palette.SurfacePressed
+			}
+			return style.Transparent
+		}))
 	}
+	return b
 }
 
-// unhovered keeps buttons as they are under the pointer, as AppKit's: the
-// theme's hover colors are those of their rest.
-func unhovered(t *ui.Theme) {
-	t.SurfaceHover, t.AccentHover = t.Surface, t.Accent
+// windowTheme is the theme of a window of the app's: the system's, with
+// Xcode's grays, its text at the app's size as the user scales it, and
+// its buttons as they are under the pointer, as AppKit's.
+func windowTheme() *ui.Memo[*ui.Theme] {
+	c := ui.Current()
+	ui.Watch(func() bool { return c.Preferences().HighContrast }, func(more, _ bool) { moreContrast.Set(more) })
+	return ui.NewMemo(func() *ui.Theme {
+		t := *c.Theme()
+		pr := c.Preferences()
+		xcodeGrays(&t, pr.HighContrast)
+		t.FontSize = fontSize * textScale(pr)
+		t.SurfaceHover, t.AccentHover = t.Surface, t.Accent
+		return &t
+	})
 }
 
-// withFocus builds a list in the theme its focus asks for.
-func (a *app) withFocus(c *ui.Context, focused bool, build func()) {
-	if focused {
-		c.SetTheme(a.listTheme)
-	} else {
-		c.SetTheme(a.inactiveTheme)
+// textScale is how much larger than the system's the user has text.
+func textScale(pr ui.Preferences) float32 {
+	if pr.TextScale == 0 {
+		return 1
 	}
-	build()
-	c.SetTheme(a.theme)
+	return pr.TextScale
+}
+
+// changedTheme is the theme around with change made to it, for a part of
+// the view.
+func changedTheme(theme *ui.Memo[*ui.Theme], change func(t *ui.Theme)) *ui.Memo[*ui.Theme] {
+	return ui.NewMemo(func() *ui.Theme {
+		t := *theme.Get()
+		change(&t)
+		return &t
+	})
 }
 
 // shortDate tells when, as Mail's list does: the time today, then
@@ -105,36 +153,51 @@ type toolButton struct {
 	cancel  func()
 }
 
-// drawTool draws a button of the toolbar, or the activity of its work.
-func drawTool(c *ui.Context, key string, b toolButton) {
-	if b.busy {
-		text := b.label
-		if b.elapsed != "" {
-			text += " " + b.elapsed
-		}
-		activity(c, key, text, b.tooltip, b.stop, b.cancel)
-		return
+// drawTool draws a button of the toolbar as tool has it now, or the
+// activity of its work.
+func (a *app) drawTool(tool func() toolButton) {
+	// The clicks run what the state has then.
+	click := func(of func(b toolButton) func()) func() {
+		return a.do(func() {
+			if fn := of(tool()); fn != nil {
+				fn()
+			}
+		})
 	}
-	ui.Button(c.Key(key), b.label).Shrink(0).Disabled(b.disabled).Tooltip(b.tooltip).OnClick(b.click)
+	text := func(of func(b toolButton) string) func() string {
+		return on(a, func() string { return of(tool()) })
+	}
+	tooltip := text(func(b toolButton) string { return b.tooltip })
+	a.when(func() bool { return tool().busy }, func() {
+		a.activity(text(func(b toolButton) string {
+			if b.elapsed != "" {
+				return b.label + " " + b.elapsed
+			}
+			return b.label
+		}), tooltip, text(func(b toolButton) string { return b.stop }), click(func(b toolButton) func() { return b.cancel }))
+	}, func() {
+		ui.Button(text(func(b toolButton) string { return b.label })).Style(style.NoShrink(true)).
+			Disabled(on(a, func() bool { return tool().disabled })).Tooltip(tooltip).
+			OnClick(click(func(b toolButton) func() { return b.click }))
+	})
 }
 
 // activity is a task under way in the toolbar, as Xcode's activity view
 // beside its Stop button: a small spinner, what it does, muted, and the
 // button that stops it, named stop.
-func activity(c *ui.Context, key, text, tooltip, stop string, cancel func()) {
-	t := c.Theme()
-	ui.Row(c.Key(key)).Shrink(1).MinWidth(0).Gap(t.Space(1.5)).AlignItems(ui.Center).Tooltip(tooltip).Children(func() {
-		ui.Spinner(c).Size(12, 12).Shrink(0)
-		ui.Text(c, text).TextColor(t.TextMuted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+func (a *app) activity(text, tooltip, stop func() string, cancel func()) {
+	ui.Row().Style(style.Shrink(1), style.MinWidth(0), style.Gap(sp(1.5)), style.Align(style.Center)).Tooltip(tooltip).Children(func() {
+		ui.Spinner().Style(style.Width(12), style.Height(12), style.NoShrink(true))
+		ui.Text(text).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 	})
-	ui.Button(c.Key(key+"-stop"), "").Shrink(0).Label(stop).Tooltip(stop).
-		Children(func() { stopIcon.show(c, 12) }).OnClick(cancel)
+	ui.Button("").Style(style.NoShrink(true)).Label(stop).Tooltip(stop).
+		Children(func() { stopIcon.show(12) }).OnClick(cancel)
 }
 
 // alertState is an alert about what failed meanwhile, such as a push,
-// over the window until the user answers it; shown, once AppKit shows it.
+// over the window until the user answers it.
 type alertState struct {
-	open, shown    bool
+	open           bool
 	title, message string
 }
 
@@ -145,24 +208,26 @@ func (a *app) showAlert(title, message string) {
 
 // alerts shows the alert as the project shows: in an NSAlert, a sheet of
 // the window, where there are windows.
-func (a *app) alerts(c *ui.Context) {
+func (a *app) alerts() {
 	if !a.native() {
-		ui.AlertDialog(c.Key("alert"), &a.alert.open, a.alert.title, a.alert.message, "OK")
+		ui.AlertDialog(boundTo(a, &a.alert.open), on(a, func() string { return a.alert.title }), on(a, func() string { return a.alert.message }),
+			ui.AlertButton{Label: "OK"})
 		return
 	}
-	if !a.alert.open || a.alert.shown {
-		return
-	}
-	a.alert.shown = true
-	alert, win := a.alert, a.win
-	go func() {
-		mygo.Dialog.Message(mygo.MessageOptions{Parent: win, Type: mygo.MessageWarning, Message: alert.title, Detail: alert.message})
-		win.Update(func() {
-			if a.alert == alert {
-				a.alert = alertState{}
-			}
-		})
-	}()
+	ui.Watch(on(a, func() alertState { return a.alert }), func(alert, _ alertState) {
+		if !alert.open {
+			return
+		}
+		win := a.win
+		go func() {
+			mygo.Dialog.Message(mygo.MessageOptions{Parent: win, Type: mygo.MessageWarning, Message: alert.title, Detail: alert.message})
+			a.update(func() {
+				if a.alert == alert {
+					a.alert = alertState{}
+				}
+			})
+		}()
+	})
 }
 
 // xcodeGrays gives the theme the neutral grays of Xcode's and AppKit's
@@ -173,15 +238,15 @@ func (a *app) alerts(c *ui.Context) {
 // theme's.
 func xcodeGrays(t *ui.Theme, highContrast bool) {
 	if t.Dark {
-		t.Background = ui.Hex("#262626")
-		t.Surface, t.SurfaceHover, t.SurfacePressed = ui.Hex("#323232"), ui.Hex("#3a3a3a"), ui.Hex("#454545")
-		t.Border = ui.Hex("#3c3c3c")
-		t.Text, t.TextMuted = ui.Hex("#dfdfdf"), ui.Hex("#9f9f9f")
+		t.Background = style.Hex("#262626")
+		t.Surface, t.SurfaceHover, t.SurfacePressed = style.Hex("#323232"), style.Hex("#3a3a3a"), style.Hex("#454545")
+		t.Border = style.Hex("#3c3c3c")
+		t.Text, t.TextMuted = style.Hex("#dfdfdf"), style.Hex("#9f9f9f")
 	} else {
-		t.Background = ui.Hex("#ffffff")
-		t.Surface, t.SurfaceHover, t.SurfacePressed = ui.Hex("#f2f2f2"), ui.Hex("#e8e8e8"), ui.Hex("#dddddd")
-		t.Border = ui.Hex("#e3e3e3")
-		t.Text, t.TextMuted = ui.Hex("#262626"), ui.Hex("#808080")
+		t.Background = style.Hex("#ffffff")
+		t.Surface, t.SurfaceHover, t.SurfacePressed = style.Hex("#f2f2f2"), style.Hex("#e8e8e8"), style.Hex("#dddddd")
+		t.Border = style.Hex("#e3e3e3")
+		t.Text, t.TextMuted = style.Hex("#262626"), style.Hex("#808080")
 	}
 	if highContrast {
 		t.Border = t.Border.Mix(t.Text, 0.45)
@@ -191,9 +256,7 @@ func xcodeGrays(t *ui.Theme, highContrast bool) {
 
 // chromeColor is the band of the toolbar and the jump bar over the text,
 // a shade off the text's, as Xcode's over its editor.
-func chromeColor(t *ui.Theme) ui.Color {
-	if t.Dark {
-		return t.Background.Mix(ui.Hex("#ffffff"), 0.035)
-	}
-	return t.Background.Mix(ui.Hex("#000000"), 0.025)
-}
+func chromeColor() style.Color { return chrome }
+
+// chrome is the light band and the dark one, off xcodeGrays'.
+var chrome = style.LightDark(style.Hex("#ffffff").Mix(style.Hex("#000000"), 0.025), style.Hex("#262626").Mix(style.Hex("#ffffff"), 0.035))

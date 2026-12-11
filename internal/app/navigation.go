@@ -14,6 +14,7 @@ import (
 	"peek/internal/definition"
 	"peek/internal/git"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -48,7 +49,6 @@ type navigationState struct {
 	note          string
 	targets       []definition.Location
 	back, forward []filePlace
-	editor        ui.Handle
 	focus         bool
 	// hovers counts the hovers asked for, the last of which shows.
 	hovers atomic.Int64
@@ -71,28 +71,34 @@ func (a *app) configureNavigation() {
 	if a.code == nil {
 		return
 	}
+	offered := a.code.OnDefinition != nil
+	defer func() {
+		if offered != (a.code.OnDefinition != nil) {
+			a.code.Refresh() // for the pointer over a name to tell
+		}
+	}()
 	a.code.OnDefinition = nil
 	a.code.OnHover = nil
 	a.code.ContextMenu = nil
 	switch {
 	case a.canDefine():
-		a.code.OnDefinition = a.goDefinition
+		a.code.OnDefinition = func(offset int) { a.goDefinition(offset); a.changed() }
 		a.code.OnHover = a.hover
 		a.code.ContextMenu = func(m *ui.Menu) {
-			if m.Item("Go to Definition").Icon(menuIcon("arrow.right")).Chosen() {
+			m.Item("Go to Definition").Icon(menuIcon("arrow.right")).OnClick(a.do(func() {
 				a.goDefinition(a.code.Cursor())
-			}
+			}))
 		}
 	case a.canOpenPackage():
-		a.code.OnDefinition = func(offset int) { a.goPackage(offset, false) }
+		a.code.OnDefinition = func(offset int) { a.goPackage(offset, false); a.changed() }
 		a.code.OnHover = a.packageHover
 		a.code.ContextMenu = func(m *ui.Menu) {
-			if m.Item("Go to Definition").Icon(menuIcon("arrow.right")).Chosen() {
+			m.Item("Go to Definition").Icon(menuIcon("arrow.right")).OnClick(a.do(func() {
 				a.goPackage(a.code.Cursor(), false)
-			}
-			if m.Item("Open Package on npmx").Icon(menuIcon("safari")).Chosen() {
+			}))
+			m.Item("Open Package on npmx").Icon(menuIcon("safari")).OnClick(a.do(func() {
 				a.goPackage(a.code.Cursor(), true)
-			}
+			}))
 		}
 	}
 }
@@ -292,11 +298,11 @@ func (a *app) showFileInTree(p string) {
 	if a.allTree.has(p) {
 		// A filtered-out destination must still be selected and revealed.
 		if a.allTree.keep != nil && !a.allTree.keep[p] {
-			a.allTree.filter = ""
+			a.allTree.filter.Set("")
 		}
 		a.allTree.show(p)
 	} else {
-		a.allTree.row, a.allTree.reveal = -1, ""
+		a.allTree.sel.Set("")
 	}
 }
 
@@ -331,63 +337,55 @@ func sourceText(repo, hash, p string, limit int) (string, error) {
 	return string(b), err
 }
 
-func (a *app) navigationTools(c *ui.Context) {
-	if !a.worktreeFiles() {
-		return
-	}
-	t := c.Theme()
-	for _, b := range []struct {
-		name        string
-		svg         glyph
-		step, count int
-	}{
-		{"Go Back", backIcon, -1, len(a.navigation.back)},
-		{"Go Forward", forwardIcon, 1, len(a.navigation.forward)},
-	} {
-		button := ui.ButtonBase(c.Key(b.name)).Size(24, 22).Shrink(0).Center().Radius(5).
-			Label(b.name).Tooltip(b.name).TextColor(t.TextMuted).
-			Disabled(b.count == 0 || !a.readableSource() || a.navigation.busy)
-		flat(button, t, false)
-		button.Children(func() { b.svg.show(c, 14) }).OnClick(func() { a.goBack(b.step) })
-	}
-	a.definitionStatus(c)
+func (a *app) navigationTools() {
+	a.when(a.worktreeFiles, func() {
+		for _, b := range []struct {
+			name  string
+			svg   glyph
+			step  int
+			stack *[]filePlace
+		}{
+			{"Go Back", backIcon, -1, &a.navigation.back},
+			{"Go Forward", forwardIcon, 1, &a.navigation.forward},
+		} {
+			button := ui.ButtonBase().Style(style.Width(24), style.Height(22), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.Radius(5), style.TextColor(style.Palette.TextMuted)).Label(b.name).Tooltip(b.name).
+				Disabled(on(a, func() bool { return len(*b.stack) == 0 || !a.readableSource() || a.navigation.busy }))
+			flat(button, nil)
+			button.Children(func() { b.svg.show(14) }).OnClick(a.do(func() { a.goBack(b.step) }))
+		}
+		a.definitionStatus()
+	})
 }
 
 // Keep lookup status in the existing file bar so starting or finishing a
 // request never moves the symbol under the pointer.
-func (a *app) definitionStatus(c *ui.Context) {
+func (a *app) definitionStatus() {
 	n := &a.navigation
-	if !a.worktreeFiles() || n.note == "" {
-		return
-	}
-	ui.Row(c.Key("definition-status")).Width(260).Height(22).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
-		if n.busy {
-			ui.Spinner(c).Size(12, 12)
-		}
-		ui.Text(c, n.note).FontSize(smallSize).TextColor(c.Theme().TextMuted).SingleLine().Ellipsis("…").Tooltip(n.note).Grow(1).MinWidth(0)
-		ui.Button(c.Key("dismiss"), "Dismiss").Height(22).OnClick(a.cancelNavigation)
+	a.when(func() bool { return n.note != "" }, func() {
+		note := on(a, func() string { return n.note })
+		ui.Row().Style(style.Width(260), style.Height(22), style.NoShrink(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+			a.when(func() bool { return n.busy }, func() { ui.Spinner().Style(style.Width(12), style.Height(12)) })
+			ui.Text(note).Style(style.FontSize(smallSize), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0)).Tooltip(note)
+			ui.Button("Dismiss").Style(style.Height(22)).OnClick(a.do(a.cancelNavigation))
+		})
 	})
 }
 
-func (a *app) definitionChoices(c *ui.Context) {
+func (a *app) definitionChoices() {
 	n := &a.navigation
-	if !a.worktreeFiles() || len(n.targets) == 0 {
-		return
-	}
-	// A choice overlays the editor, rather than changing its viewport.
-	t := c.Theme()
-	ui.Column(c.Key("definition-choices")).Absolute().Top(6).Right(8).WidthPercent(95).MaxWidth(480).
-		Background(t.Surface).Border(1, t.Border).Radius(6).Padding(6).
-		Shadow(0, 3, 10, 0, ui.RGBA(0, 0, 0, 0.12)).Children(func() {
-		ui.Scroll(c.Key("definitions")).FillWidth().MaxHeight(180).Children(func() {
-			for i, loc := range n.targets {
-				name := loc.Path
-				if rel, err := filepath.Rel(a.repo, name); err == nil && !strings.HasPrefix(rel, "..") {
-					name = rel
-				}
-				label := fmt.Sprintf("%s:%d:%d", name, loc.Range.Start.Line+1, loc.Range.Start.Character+1)
-				ui.Button(c.Key(fmt.Sprint(i)), label).FillWidth().OnClick(func() { a.openDefinition(loc) })
-			}
+	a.when(func() bool { return a.worktreeFiles() && len(n.targets) > 0 }, func() {
+		// A choice overlays the editor, rather than changing its viewport.
+		ui.Column().Style(style.Position(style.Absolute), style.Top(6), style.Right(8), style.Width(style.Percent(95)), style.MaxWidth(480), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(6), style.Padding(6), style.Shadow(style.BoxShadow{X: 0, Y: 3, Blur: 10, Spread: 0, Color: style.RGBA(0, 0, 0, 0.12)})).Children(func() {
+			ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(180)).Children(func() {
+				ui.For(on(a, func() []definition.Location { return n.targets }), func(loc definition.Location) definition.Location { return loc }, func(loc definition.Location) {
+					name := loc.Path
+					if rel, err := filepath.Rel(a.repo, name); err == nil && !strings.HasPrefix(rel, "..") {
+						name = rel
+					}
+					ui.Button(fmt.Sprintf("%s:%d:%d", name, loc.Range.Start.Line+1, loc.Range.Start.Character+1)).Style(style.Width(style.Fill)).
+						OnClick(a.do(func() { a.openDefinition(loc) }))
+				})
+			})
 		})
 	})
 }

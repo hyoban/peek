@@ -80,6 +80,7 @@ func TestCleanUpWorktrees(t *testing.T) {
 	a, tt := testApp(t, repo, nil)
 	settle(tt)
 	a.cleanUpWorktrees()
+	a.changed()
 	settle(tt)
 	if !tt.HasText("Remove the worktree of “merged”?") || !hasTextContaining(tt, "/fresh: its branch was never pushed") {
 		t.Fatalf("no alert asking, texts %q", tt.Texts())
@@ -95,6 +96,7 @@ func TestCleanUpWorktrees(t *testing.T) {
 		t.Errorf("new worktree removed: %v", err)
 	}
 	a.cleanUpWorktrees()
+	a.changed()
 	settle(tt)
 	if !tt.HasText("No Worktrees to Clean Up") || !hasTextContaining(tt, "its branch was never pushed") {
 		t.Fatalf("no alert of none, texts %q", tt.Texts())
@@ -116,6 +118,7 @@ func TestCleanUpWorktreesFetches(t *testing.T) {
 	a, tt := testApp(t, repo, nil)
 	settle(tt)
 	a.cleanUpWorktrees()
+	a.changed()
 	settle(tt)
 	if !tt.HasText("Remove the worktree of “squashed”?") {
 		t.Fatalf("no alert asking, texts %q", tt.Texts())
@@ -134,6 +137,7 @@ func TestCleanUpWorktreesWithChanges(t *testing.T) {
 	a, tt := testApp(t, repo, nil)
 	settle(tt)
 	a.cleanUpWorktrees()
+	a.changed()
 	settle(tt)
 	if err := tt.Click("Remove Worktrees"); err != nil {
 		t.Fatal(err)
@@ -159,6 +163,7 @@ func TestWorktreeProgress(t *testing.T) {
 	settle(tt)
 	stop := a.startWorktreeProgress(3)
 	a.worktreeProgress.step(1, "second")
+	a.changed()
 	tt.Frame()
 	if !tt.HasText("Removing Worktrees") || !tt.HasText("Removing “second” — 2 of 3") {
 		t.Fatalf("no progress, texts %q", tt.Texts())
@@ -171,6 +176,7 @@ func TestWorktreeProgress(t *testing.T) {
 		t.Fatalf("not stopping, texts %q", tt.Texts())
 	}
 	a.worktreeProgress = worktreeProgress{}
+	a.changed()
 	tt.Frame()
 	if tt.HasText("Removing Worktrees") {
 		t.Fatal("progress left up")

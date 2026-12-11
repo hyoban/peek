@@ -50,7 +50,7 @@ func (a *app) notify(title, body string, then func()) {
 		Body:     body,
 	})
 	n.OnClick(func() {
-		win.Update(func() {
+		a.update(func() {
 			if a.projects != nil && a.projects.apps[a.repo] == a {
 				a.projects.openRepo(a.repo)
 			}

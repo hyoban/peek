@@ -10,6 +10,7 @@ import (
 
 	"peek/internal/git"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
@@ -61,8 +62,8 @@ func (a *app) newPreview(hash, p, text string) *mdPreview {
 		Theme:     &markdown.Theme{CodeFont: monoFamily},
 		WrapCode:  true,
 		LoadImage: load,
-		HTML: func(c *ui.Context, html string) {
-			a.htmlBlock(c, md, html, func(u string) {
+		HTML: func(html string) {
+			a.htmlBlock(md, html, func(u string) {
 				a.background(func() func() {
 					src, _ := load(u)
 					return func() { md.pictures[u] = src }
@@ -117,43 +118,39 @@ func (a *app) previewing() bool {
 
 // previewButton switches the Markdown file open between its source and
 // its preview, which it keeps for the file as long as the app runs.
-func (a *app) previewButton(c *ui.Context) {
-	on := a.previewed[a.openFile]
-	label := "Show Preview"
-	if on {
-		label = "Show Source"
+func (a *app) previewButton() {
+	shown := on(a, func() bool { return a.previewed[a.openFile] })
+	label := func() string {
+		if shown() {
+			return "Show Source"
+		}
+		return "Show Preview"
 	}
-	p := a.openFile
-	t := c.Theme()
 	// Borderless, as the buttons of Xcode's jump bar: the icon alone, a
 	// fill while pressed, and the accent while the preview shows.
-	b := ui.ButtonBase(c.Key("preview")).Size(22, 22).Shrink(0).Center().Radius(5).
-		Label(label).Tooltip(label)
-	flat(b, t, false)
-	color := t.TextMuted
-	if on {
-		color = t.Accent
-		if !b.Pressed() {
-			b.Background(t.Accent.Alpha(0.12))
+	b := ui.ButtonBase().Style(s.Width(22), s.Height(22), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(5), s.Dynamic(func() s.Attr {
+		if shown() {
+			return s.Of(s.TextColor(s.Palette.Accent), s.Background(s.Palette.Accent.Alpha(0.12)))
 		}
-	}
-	b.OnClick(func() {
+		return s.TextColor(s.Palette.TextMuted)
+	})).Label(label).Tooltip(label)
+	flat(b, nil)
+	b.OnClick(a.do(func() {
 		if a.previewed == nil {
 			a.previewed = map[string]bool{}
 		}
-		a.previewed[p] = !on
-	})
-	b.Children(func() { previewIcon.show(c, 15).TextColor(color) })
+		a.previewed[a.openFile] = !a.previewed[a.openFile]
+	}))
+	b.Children(func() { previewIcon.show(15) })
 }
 
 // previewView shows the Markdown as it reads, in a column no wider than
 // GitHub shows a README.
-func previewView(c *ui.Context, md *mdPreview) {
-	t := c.Theme()
-	ui.Scroll(c.Key("preview")).Grow(1).FillWidth().Children(func() {
-		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(t.Space(6), t.Space(8)).Children(func() {
-			ui.Column(c).FillWidth().MaxWidth(880).Children(func() {
-				markdown.View(c, md.text, &md.opts)
+func previewView(md *mdPreview) {
+	ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(sp(6), sp(8))).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(880)).Children(func() {
+				markdown.View(md.text, &md.opts)
 			})
 		})
 	})

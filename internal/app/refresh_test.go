@@ -41,11 +41,11 @@ func TestRefresh(t *testing.T) {
 	// Lines added to a file changed already change its counts alone: the
 	// diff and the tree stay, the group of docs opened by hand with them.
 	docs := groupPrefix + filekind.Names[filekind.Docs]
-	a.changeTree.state.Open.Add(docs)
+	a.changeTree.open.Add(docs)
 	write("main.go", "package main\n\nfunc main() { println() }\n\nfunc other() {}\n")
 	a.refresh()
 	settle(tt)
-	if a.diffs[a.diffIndex("main.go")] != d || !a.changeTree.state.Open.Has(docs) {
+	if a.diffs[a.diffIndex("main.go")] != d || !a.changeTree.open.Has(docs) {
 		t.Error("main.go diff or the tree made anew for new line counts")
 	}
 	if ch := a.changes["main.go"]; ch.Added != 4 || d.change.Added != 4 {
@@ -69,6 +69,7 @@ func TestRefresh(t *testing.T) {
 	// entry stays with no changes, a commit comes, and the first stays
 	// chosen.
 	a.commitRow = 1
+	a.changed()
 	tt.Frame()
 	first := a.commits[1].Hash
 	testutil.Git(t, repo, "add", "-A")
@@ -88,6 +89,7 @@ func TestRefreshFiles(t *testing.T) {
 	repo := testutil.Repo(t)
 	a, tt := testApp(t, repo, nil)
 	a.setMode(modeFiles)
+	a.changed()
 	settle(tt)
 	a.allTree.show("main.go")
 	settle(tt)
@@ -122,6 +124,7 @@ func TestCleanWorktree(t *testing.T) {
 		t.Errorf("texts %q", tt.Texts())
 	}
 	a.setMode(modeFiles)
+	a.changed()
 	settle(tt)
 	if !a.allTree.has("main.go") || !a.allTree.has("docs/new.md") {
 		t.Errorf("work tree files %v", a.allTree.dirs)
@@ -177,11 +180,13 @@ func TestBranchChanges(t *testing.T) {
 
 	// main has none; the branch, checked out again, shows its own.
 	a.switchTo(switchTarget{branch: "main"})
+	a.changed()
 	settle(tt)
 	if cm, ok := a.current(); !ok || cm.Hash != git.Worktree || len(a.commits) > 0 && a.rowOf(git.Range("x", "y")) >= 0 {
 		t.Fatalf("shown %+v on main, want the work tree and no branch entry", cm)
 	}
 	a.switchTo(switchTarget{branch: "feature"})
+	a.changed()
 	settle(tt)
 	if cm, ok := a.current(); !ok || !git.IsRange(cm.Hash) {
 		t.Fatalf("shown %+v on feature checked out, want the branch's changes", cm)
@@ -189,9 +194,11 @@ func TestBranchChanges(t *testing.T) {
 
 	// Uncommitted changes show first, though.
 	a.switchTo(switchTarget{branch: "main"})
+	a.changed()
 	settle(tt)
 	os.WriteFile(filepath.Join(repo, "draft.txt"), []byte("draft\n"), 0o644)
 	a.switchTo(switchTarget{branch: "feature"})
+	a.changed()
 	settle(tt)
 	if cm, ok := a.current(); !ok || cm.Hash != git.Worktree {
 		t.Fatalf("shown %+v with a draft, want the work tree", cm)
@@ -208,14 +215,16 @@ func TestRefreshKeepsChangeTree(t *testing.T) {
 	a.loadCommits()
 	docs, code, tests := groupPrefix+"Docs", groupPrefix+"Code", groupPrefix+"Tests"
 	var bad []string
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.view(c)
-		if a.changeTree.dirs != nil && (!a.changeTree.state.Open.Has(docs) || a.changeTree.chosen() != a.file) {
-			bad = append(bad, fmt.Sprintf("chose %q, docs open %v", a.changeTree.chosen(), a.changeTree.state.Open.Has(docs)))
-		}
+	tt := ui.NewTester(func() {
+		a.view()
+		a.each(func() {
+			if a.changeTree.dirs != nil && (!a.changeTree.open.Has(docs) || a.changeTree.chosen() != a.file) {
+				bad = append(bad, fmt.Sprintf("chose %q, docs open %v", a.changeTree.chosen(), a.changeTree.open.Has(docs)))
+			}
+		})
 	}, 1200, 800)
 	settle(tt)
-	a.changeTree.state.Open.Add(docs)
+	a.changeTree.open.Add(docs)
 	a.changeTree.show("main.go")
 	settle(tt)
 	bad = nil
@@ -230,8 +239,8 @@ func TestRefreshKeepsChangeTree(t *testing.T) {
 	if len(bad) > 0 {
 		t.Errorf("the tree changed as the files came: %v", bad)
 	}
-	if !a.changeTree.state.Open.Has(code+"/z") || a.changeTree.state.Open.Has(tests) || !a.changeTree.has("z/util_test.go") {
-		t.Errorf("new folders: z open %v, tests open %v", a.changeTree.state.Open.Has(code+"/z"), a.changeTree.state.Open.Has(tests))
+	if !a.changeTree.open.Has(code+"/z") || a.changeTree.open.Has(tests) || !a.changeTree.has("z/util_test.go") {
+		t.Errorf("new folders: z open %v, tests open %v", a.changeTree.open.Has(code+"/z"), a.changeTree.open.Has(tests))
 	}
 }
 
@@ -322,6 +331,7 @@ func TestKeptEntry(t *testing.T) {
 		t.Fatalf("shown %+v, want the uncommitted changes first", cm)
 	}
 	a.commitRow = 1 // the branch's changes
+	a.changed()
 	settle(tt)
 	commit("more.go") // the branch moves on
 

@@ -80,7 +80,7 @@ func TestReviewCancelAndLayout(t *testing.T) {
 	a.loadedRow, a.commitRow = 0, 0
 	a.canPush = true
 	for _, width := range []int{640, 1200} {
-		tt := ui.NewTester(a.view, width, 800)
+		tt := ui.NewTester(a.view, float32(width), 800)
 		tt.SetTitleBar(ui.TitleBar{Height: titleBarHeight, Left: 68})
 		tt.Frame()
 		tt.Frame() // the toolbar laid out for the width of its controls
@@ -90,6 +90,7 @@ func TestReviewCancelAndLayout(t *testing.T) {
 		}
 		cancelled := false
 		a.review = reviewState{running: true, cancel: func() { cancelled = true }}
+		a.changed()
 		tt.Frame()
 		tt.Frame()
 		if !tt.HasText("Reviewing…") {
@@ -114,6 +115,7 @@ func TestReviewCancelAndLayout(t *testing.T) {
 			{},
 		} {
 			a.review = state
+			a.changed()
 			tt.Frame()
 			tt.Frame()
 			// At the narrowest, the mode gives way to the controls at the end.
@@ -122,6 +124,7 @@ func TestReviewCancelAndLayout(t *testing.T) {
 			}
 		}
 		a.review = reviewState{running: true, phase: "Starting…", cancel: func() { cancelled = true }}
+		a.changed()
 		tt.Frame()
 		tt.Advance(12 * time.Second)
 		tt.Frame()
@@ -129,6 +132,7 @@ func TestReviewCancelAndLayout(t *testing.T) {
 			t.Fatal("missing elapsed review time", tt.Texts())
 		}
 		a.review.phase = "Inspecting…"
+		a.changed()
 		tt.Frame()
 		tt.Frame() // the toolbar laid out for the stage's width
 		cancelled = false
@@ -158,12 +162,14 @@ func TestReviewNothingToDo(t *testing.T) {
 	testutil.Git(t, repo, "push")
 	a, tt := testApp(t, repo, nil)
 	a.startReview("")
+	a.changed()
 	tt.Frame()
 	if a.reviewSource.ID != "" || a.review.running || a.review.err != "" || a.review.result != nil {
 		t.Fatalf("review ran with nothing to review: %+v", a.review)
 	}
 	a.review = reviewState{sourceID: "old", result: &review.Result{Verdict: "passed"}}
 	a.updateReviewSource(review.Snapshot{}, "")
+	a.changed()
 	tt.Frame()
 	if _, ok := tt.Find("Ask Codex"); !ok || tt.HasText("Passed") {
 		t.Fatal("obsolete result still invites a review", tt.Texts())
@@ -354,11 +360,13 @@ func TestReviewBranchChanges(t *testing.T) {
 
 	// The work tree has nothing to review; the branch's result waits.
 	a.commitRow = 0
+	a.changed()
 	settle(tt)
 	if tt.HasText("Passed") || a.review.result == nil {
 		t.Fatalf("branch's result shown for the work tree: %q", tt.Texts())
 	}
 	a.commitRow = 1
+	a.changed()
 	settle(tt)
 	if !tt.HasText("Passed") {
 		t.Fatalf("branch's result gone: %q", tt.Texts())

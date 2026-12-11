@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -23,6 +24,7 @@ const maxRecent = 12 // the projects the switcher lists
 type projects struct {
 	avatars *avatars
 	apps    map[string]*app // the projects open, by repository
+	rev     *ui.Signal[int] // counts the changes of the state of the projects (app.rev)
 	cur     *app            // the project the window shows, nil for none
 	recent  []string        // the repositories opened, the latest first
 	groups  [][]string      // the repositories shown together (group.go)
@@ -137,58 +139,78 @@ func exists(p string) bool {
 }
 
 // view shows the project shown, or the welcome while none is, the window's
-// whole content: each project builds its own widgets, which keep their
-// state apart, as the user left them.
-func (p *projects) view(c *ui.Context) {
-	if next := p.next; next != nil {
-		p.next = nil
-		p.open(next.repo)
-		next.sidebarTree().toList = true // the sidebar keeps the keys
-	}
-	if p.cur == nil {
-		p.welcome(c)
+// whole content.
+func (p *projects) view() {
+	ui.Watch(p.revision().Get, func(_, _ int) {
 		p.syncMenu()
+		if p.cur != nil {
+			p.syncTitle()
+			p.syncBadge()
+		}
+	})
+	ui.DynamicOn(func() *app {
+		p.rev.Get()
+		return p.cur
+	}, func(a *app) {
+		if a == nil {
+			p.welcome()
+			return
+		}
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(a.view)
+	})
+}
+
+// revision is rev, made as it is first asked for.
+func (p *projects) revision() *ui.Signal[int] {
+	if p.rev == nil {
+		p.rev = ui.NewSignal(0)
+	}
+	return p.rev
+}
+
+// changed shows the project shown as it is now, after the state of any
+// changed, or the welcome while none shows.
+func (p *projects) changed() {
+	if p.cur != nil {
+		p.cur.changed()
 		return
 	}
-	a := p.cur
-	ui.Column(c).Key(a.repo).Fill().Children(func() { a.view(c) })
-	p.syncMenu()
-	p.syncTitle()
-	p.syncBadge()
+	rev := p.revision()
+	rev.Set(rev.Peek() + 1)
 }
 
 // welcome is the window before any project opens, as a Mac app's welcome
 // window: what to do, the way to open a folder, and the recent projects.
-func (p *projects) welcome(c *ui.Context) {
-	t := c.Theme()
+func (p *projects) welcome() {
 	if p.win != nil && !p.inline {
 		p.win.SetToolbar(nil) // the projects' toolbar, none open
 	}
-	ui.Column(c).Fill().Background(t.Background).Children(func() {
-		ui.Row(c).Height(titleBarHeight).Shrink(0).FillWidth().DragWindow()
-		ui.Column(c).Grow(1).FillWidth().Center().Gap(t.Space(2)).Padding(t.Space(6)).Children(func() {
-			repoIcon.show(c, 48).TextColor(t.TextMuted).Margin(0, 0, t.Space(2), 0)
-			ui.Text(c, "No Repository").FontSize(fontSize + 4).FontWeight(700)
-			ui.Text(c, "Open a folder in a Git repository to see its history.").TextColor(t.TextMuted).TextAlign(ui.Center)
-			ui.PrimaryButton(c.Key("open"), "Open Folder…").Margin(t.Space(2), 0, 0, 0).OnClick(p.choose)
-			if len(p.recent) == 0 {
-				return
+	ui.Themed(windowTheme()).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Row().Style(style.Height(titleBarHeight), style.NoShrink(true), style.Width(style.Fill)).DragWindow()
+		ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(sp(2)), style.Padding(sp(6))).Children(func() {
+			repoIcon.show(48).Style(style.TextColor(style.Palette.TextMuted), style.Margin(0, 0, sp(2), 0))
+			ui.Text("No Repository").Style(style.FontSize(fontSize+4), style.FontWeight(700))
+			ui.Text("Open a folder in a Git repository to see its history.").Style(style.TextColor(style.Palette.TextMuted), style.TextAlign(style.Center))
+			ui.PrimaryButton("Open Folder…").Style(style.Margin(sp(2), 0, 0, 0)).OnClick(p.choose)
+			recent := func() []string {
+				p.rev.Get()
+				return slices.Clone(p.recent)
 			}
-			ui.Column(c).Width(320).Gap(1).Margin(t.Space(4), 0, 0, 0).Children(func() {
-				ui.Text(c, "Recent").FontSize(smallSize).FontWeight(600).TextColor(t.TextMuted).
-					Padding(0, t.Space(2), t.Space(1), t.Space(2))
-				for _, repo := range p.recent {
-					b := ui.ButtonBase(c.Key("recent:"+repo)).FillWidth().Padding(t.Space(1), t.Space(2)).
-						Radius(t.Radius).Label(p.label(repo)).Tooltip(repo)
-					flat(b, t, false)
-					b.OnClick(func() { p.open(repo) })
-					b.Children(func() {
-						ui.Row(c).FillWidth().Gap(t.Space(2)).AlignItems(ui.Center).Children(func() {
-							folderIcon.show(c, 15).Shrink(0).TextColor(t.Accent)
-							ui.Text(c, p.label(repo)).SingleLine().Ellipsis("…").TruncateMiddle().Grow(1).MinWidth(0)
+			ui.Show(func() bool { return len(recent()) > 0 }, func() {
+				ui.Column().Style(style.Width(320), style.Gap(1), style.Margin(sp(4), 0, 0, 0)).Children(func() {
+					ui.Text("Recent").Style(style.FontSize(smallSize), style.FontWeight(600), style.TextColor(style.Palette.TextMuted), style.Padding(0, sp(2), sp(1), sp(2)))
+					ui.For(recent, func(repo string) string { return repo }, func(repo string) {
+						b := ui.ButtonBase().Style(style.Width(style.Fill), style.Padding(sp(1), sp(2)), style.Radius(radius)).Label(p.label(repo)).Tooltip(repo)
+						flat(b, nil)
+						b.OnClick(func() { p.open(repo) })
+						b.Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Gap(sp(2)), style.Align(style.Center)).Children(func() {
+								folderIcon.show(15).Style(style.NoShrink(true), style.TextColor(style.Palette.Accent))
+								ui.Text(p.label(repo)).Style(style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0)).TruncateMiddle()
+							})
 						})
 					})
-				}
+				})
 			})
 		})
 	})
@@ -268,7 +290,6 @@ func (p *projects) open(repo string) {
 	if p.win != nil {
 		p.win.SetTitle(path.Base(repo))
 		p.win.SetRepresentedFile(repo) // its folder the window's, as a document's file is
-		p.win.Update(func() {})
 	}
 	recent := []string{repo}
 	for _, r := range p.recent {
@@ -282,6 +303,7 @@ func (p *projects) open(repo string) {
 		mygo.App.AddRecentDocument(repo) // File ▸ Open Recent
 		p.saveOpen()
 	}
+	p.changed()
 }
 
 // app returns the project of the repository, opening it, with the
@@ -291,7 +313,7 @@ func (p *projects) app(repo string) *app {
 		return a
 	}
 	a := newApp(repo)
-	a.projects, a.avatars, a.inline, a.win = p, p.avatars, p.inline, p.win
+	a.projects, a.avatars, a.inline, a.win, a.rev = p, p.avatars, p.inline, p.win, p.revision()
 	a.convFile = conversationsFile(p.dir, repo)
 	a.loadConversations()
 	if cur := p.cur; cur != nil { // the columns as they are
@@ -482,10 +504,8 @@ func (p *projects) setMenu() {
 				return
 			}
 			fn(a)
+			p.changed()
 			p.syncMenu()
-			if p.win != nil {
-				p.win.Update(func() {}) // to draw what changed
-			}
 		}
 	}
 	item := func(label, key string, fn func(a *app)) *menuItem {
@@ -547,7 +567,6 @@ func (p *projects) setMenu() {
 		ask: item("New Conversation", "Shift+Cmd+A", func(a *app) { a.newDraft() }),
 		branch: item("Switch Branch…", "Cmd+B", func(a *app) {
 			a.openSwitcher()
-			a.switcher.focus = true
 		}),
 		cleanUp: item("Clean Up Worktrees…", "", func(a *app) { a.cleanUpWorktrees() }),
 		discard: item("Discard All Changes…", "", func(a *app) { a.confirmDiscard(a.diffs) }),

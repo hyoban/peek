@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,28 +24,29 @@ type pullState struct {
 // pullButton tells of the commits the branch's upstream has and the
 // branch has not, beside its name, as last fetched; a click brings them
 // in by fast-forward.
-func (a *app) pullButton(c *ui.Context) {
-	if a.behind == 0 && !a.pull.running {
-		return
-	}
-	t := c.Theme()
-	tooltip := "Pull " + count(a.behind, "new commit") + " from " + a.upstream + ", fast-forward only"
-	if a.pull.running {
-		tooltip = "Pulling " + a.upstream + "…"
-	}
-	busy := a.push.running || a.review.running || a.switcher.running != ""
-	b := ui.ButtonBase(c.Key("pull")).Shrink(0).Padding(t.Space(0.5), t.Space(1.5)).Radius(t.Radius).
-		TextColor(t.Accent).Label("Pull").Tooltip(tooltip).Disabled(busy || a.pull.running)
-	flat(b, t, false)
-	b.OnClick(a.startPull)
-	b.Children(func() {
-		if a.pull.running {
-			ui.Spinner(c).Size(12, 12).Label("Pulling")
-			return
-		}
-		ui.Row(c).Gap(t.Space(0.5)).AlignItems(ui.Center).Children(func() {
-			pullArrow.show(c, 11).Shrink(0)
-			ui.Text(c, strconv.Itoa(a.behind)).FontSize(smallSize).FontWeight(600).SingleLine()
+func (a *app) pullButton() {
+	a.when(func() bool { return a.behind > 0 || a.pull.running }, func() {
+		b := ui.ButtonBase().Style(style.NoShrink(true), style.Padding(sp(0.5), sp(1.5)), style.Radius(radius), style.TextColor(style.Palette.Accent)).Label("Pull").
+			Tooltip(on(a, func() string {
+				if a.pull.running {
+					return "Pulling " + a.upstream + "…"
+				}
+				return "Pull " + count(a.behind, "new commit") + " from " + a.upstream + ", fast-forward only"
+			})).
+			Disabled(on(a, func() bool {
+				return a.push.running || a.review.running || a.switcher.running != "" || a.pull.running
+			}))
+		flat(b, nil)
+		b.OnClick(a.do(a.startPull))
+		b.Children(func() {
+			a.when(func() bool { return a.pull.running }, func() {
+				ui.Spinner().Style(style.Width(12), style.Height(12)).Label("Pulling")
+			}, func() {
+				ui.Row().Style(style.Gap(sp(0.5)), style.Align(style.Center)).Children(func() {
+					pullArrow.show(11).Style(style.NoShrink(true))
+					ui.Text(on(a, func() string { return strconv.Itoa(a.behind) })).Style(style.FontSize(smallSize), style.FontWeight(600), style.SingleLine(true))
+				})
+			})
 		})
 	})
 }

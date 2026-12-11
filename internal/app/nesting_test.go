@@ -36,7 +36,7 @@ func TestFoldFiles(t *testing.T) {
 		t.Fatalf("enumeration lost or duplicated files: %q, want %q", got, files)
 	}
 	tree.show("apps/web/src/main_test.go")
-	if !tree.state.Open.Has("apps/web/src/main.go") || tree.row < 0 {
+	if !tree.open.Has("apps/web/src/main.go") || chosenRow(&tree) < 0 {
 		t.Fatal("revealing a nested file did not open its parent")
 	}
 
@@ -51,14 +51,13 @@ func TestNestedFilterAndReplace(t *testing.T) {
 	tree := newPathTree()
 	files := []string{"src/main.go", "src/main_test.go", "go.mod", "go.sum"}
 	tree.set(foldFiles(files, true))
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
 		tree.applyFilter()
-		tree.view(c, "Files", func(p string) ui.SourceListItem { return ui.SourceListItem{Title: tree.labels[p]} })
-		tree.sync()
+		tree.view("Files", func(p string) ui.SourceListItem { return ui.SourceListItem{Title: tree.labels[p]} })
 	}, 400, 400)
 	tree.show("go.mod")
 	tt.Frame()
-	tree.filter = "main_test"
+	tree.filter.Set("main_test")
 	tt.Frame()
 	if got := tree.rows(); !slices.Equal(got, []string{"src", "src/main.go", "src/main_test.go"}) {
 		t.Fatalf("filtered rows %q", got)
@@ -66,14 +65,14 @@ func TestNestedFilterAndReplace(t *testing.T) {
 	if kept, all := tree.filterCount(); kept != 1 || all != 4 {
 		t.Fatalf("filter count %d/%d, want 1/4", kept, all)
 	}
-	tree.filter = "go.mod"
+	tree.filter.Set("go.mod")
 	tt.Frame()
 	if got := tree.rows(); !slices.Equal(got, []string{"go.mod"}) {
 		t.Fatalf("parent did not match independently: %q", got)
 	}
-	tree.filter = ""
+	tree.filter.Set("")
 	tt.Frame()
-	if tree.state.Open.Has("src/main.go") || tree.state.Open.Has("src") {
+	if tree.open.Has("src/main.go") || tree.open.Has("src") {
 		t.Fatal("filter did not restore closed nesting")
 	}
 	tree.show("src/main_test.go")
@@ -85,7 +84,7 @@ func TestNestedFilterAndReplace(t *testing.T) {
 	}
 	tree.replace(foldFiles(files, true))
 	tt.Frame()
-	if tree.chosen() != "src/main_test.go" || !tree.state.Open.Has("src/main.go") {
+	if tree.chosen() != "src/main_test.go" || !tree.open.Has("src/main.go") {
 		t.Fatal("restoring the parent hid the selected child")
 	}
 	tt.Frame()
@@ -100,7 +99,7 @@ func TestNestedFilesOpenAndRefresh(t *testing.T) {
 	}
 	a, tt := testApp(t, repo, func(a *app) { a.mode = modeFiles })
 	tree := &a.allTree
-	if tree.parents["go.sum"] != "go.mod" || tree.state.Open.Has("go.mod") {
+	if tree.parents["go.sum"] != "go.mod" || tree.open.Has("go.mod") {
 		t.Fatal("Files did not start with go.sum nested and collapsed")
 	}
 	if err := tt.Click("go.mod"); err != nil {
@@ -128,7 +127,7 @@ func TestNestedFilesOpenAndRefresh(t *testing.T) {
 	}
 	a.reloadFiles()
 	tt.Frame()
-	if a.openFile != "go.sum" || tree.chosen() != "go.sum" || !tree.state.Open.Has("go.mod") {
+	if a.openFile != "go.sum" || tree.chosen() != "go.sum" || !tree.open.Has("go.mod") {
 		t.Fatal("refresh did not reveal the child under its restored parent")
 	}
 	tt.Frame()

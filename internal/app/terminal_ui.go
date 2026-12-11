@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -25,7 +26,7 @@ type terminalState struct {
 	term   *terminal.Terminal
 	err    string  // why the shell did not start
 	size   float32 // the font's, as the text scales
-	focus  bool    // to take the keyboard focus on its next frame
+	focus  bool    // to take the keyboard focus once it shows
 	height float32 // the terminal's, which the window's resizing keeps
 	shown  bool
 	// at is where the file a Command+click opens is to show its caret.
@@ -57,45 +58,72 @@ func terminalTip(shown bool) string {
 // from the bottom as the columns slide in from the sides (reveal). The
 // line between them drags as AppKit's split views' do, the terminal
 // keeping its height as the window resizes.
-func (a *app) withTerminal(c *ui.Context, pane func()) {
+func (a *app) withTerminal(pane func()) {
+	c := ui.Current()
 	t := &a.terminal
-	shown := a.reveal(c, "terminal", t.shown)
-	ui.Column(c).Grow(1).FillWidth().MinHeight(0).Clip().Children(pane)
-	if shown <= 0 {
-		return
-	}
-	a.startTerminal(c)
-	_, h := c.Size()
-	t.height = max(min(t.height, h-minAboveTerminal), minTerminal)
-	height := t.height
-	ui.Column(c).Height(height * shown).Shrink(0).FillWidth().Clip().Children(func() {
-		ui.Divider(c)
-		ui.Column(c).Height(height - 1).Shrink(0).FillWidth().Children(func() {
-			if t.term == nil {
-				emptyNote(c, t.err)
-				return
-			}
-			view := terminal.View(c.Key("terminal"), t.term).Fill()
-			if t.focus {
-				t.focus = false
-				view.Focus()
-			}
-		})
-		// The line's handle reaches into the terminal's padding, the
-		// pointer showing it resizes, as AppKit's thin dividers do.
-		handle := ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(5).Cursor(ui.CursorResizeNS)
-		if _, dy, held := handle.Dragged(); held && dy != 0 {
-			t.height = max(min(t.height-dy, h-minAboveTerminal), minTerminal)
+	shown := ui.AnimateTo(on(a, func() float32 {
+		if t.shown {
+			return 1
 		}
+		return 0
+	}), columnSlide)
+	most := func() float32 { return max(c.Size().Get().Height-minAboveTerminal, minTerminal) }
+	height := on(a, func() float32 { return max(min(t.height, most()), minTerminal) })
+	type state struct {
+		rev  int
+		size float32
+	}
+	ui.Watch(func() state { return state{a.rev.Get(), codeSize * textScale(c.Preferences())} }, func(st, _ state) {
+		if t.shown {
+			a.startTerminal(st.size)
+		}
+	})
+	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Overflow(s.Clip)).Children(pane)
+	ui.Show(func() bool { return shown.Get() > 0 }, func() {
+		ui.Column().Style(s.Height(func() float32 { return height() * shown.Get() }), s.NoShrink(true), s.Width(s.Fill), s.Overflow(s.Clip)).Children(func() {
+			ui.Divider()
+			ui.Column().Style(s.Height(func() float32 { return height() - 1 }), s.NoShrink(true), s.Width(s.Fill)).Children(func() {
+				part(a, func() *terminal.Terminal { return t.term }, func(term *terminal.Terminal) {
+					if term == nil {
+						emptyNote(on(a, func() string { return t.err }))
+						return
+					}
+					view := terminal.View(term).Style(s.Width(s.Fill), s.Height(s.Fill))
+					a.each(func() {
+						if t.focus {
+							t.focus = false
+							view.Focus()
+						}
+					})
+				})
+			})
+			// The line's handle reaches into the terminal's padding, the
+			// pointer showing it resizes, as AppKit's thin dividers do.
+			var from, was float32
+			held := false
+			ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Height(5), s.Cursor(s.CursorResizeNS)).OnPointer(func(ev ui.PointerEvent) {
+				switch ev.Kind {
+				case ui.PointerPress:
+					held = ev.Button == 0
+					from, was = ev.Window.Y, height()
+				case ui.PointerMove:
+					if held {
+						t.height = max(min(was-(ev.Window.Y-from), most()), minTerminal)
+						a.changed()
+					}
+				default:
+					held = false
+				}
+			})
+		})
 	})
 }
 
 // startTerminal starts the shell in the repository as the terminal first
-// shows, its text at the size of code, and resizes the text as the user
-// scales it.
-func (a *app) startTerminal(c *ui.Context) {
+// shows, its text size DIPs, that of code, and resizes the text as the
+// user scales it.
+func (a *app) startTerminal(size float32) {
 	t := &a.terminal
-	size := codeSize * c.Preferences().TextScale
 	if t.term != nil {
 		if size != t.size {
 			t.size = size
@@ -111,7 +139,9 @@ func (a *app) startTerminal(c *ui.Context) {
 		Dir:  a.repo,
 		Font: terminal.Font{Size: size},
 		OpenLink: func(link string) bool {
-			return a.openTerminalLink(term, link)
+			opened := a.openTerminalLink(term, link)
+			a.changed()
+			return opened
 		},
 		// A shell that ends hides the terminal, the next to show starting
 		// anew, as Xcode's console and VS Code's terminal close.
@@ -119,22 +149,20 @@ func (a *app) startTerminal(c *ui.Context) {
 			if a.win == nil {
 				return
 			}
-			a.win.Update(func() {
+			a.update(func() {
 				if a.terminal.term == term {
 					a.terminal.term, a.terminal.shown = nil, false
 					term.Close()
-					if a.projects != nil {
-						a.projects.syncMenu()
-					}
 				}
 			})
 		},
 	})
 	if err != nil {
 		t.err = "Couldn’t start the terminal: " + err.Error()
-		return
+	} else {
+		t.term, t.size = term, size
 	}
-	t.term, t.size = term, size
+	a.changed()
 }
 
 // closeTerminal hangs up the shell, as the project closes.
@@ -226,7 +254,7 @@ func repoPath(repo, p string) (string, bool) {
 // takes the caret then (placeCaret).
 func (a *app) openWorktreeFile(place terminalPlace) {
 	a.cancelNavigation()
-	a.mode, a.modeChoice, a.navigator = modeFiles, modeFiles, navFiles
+	a.mode, a.navigator = modeFiles, navFiles
 	a.terminal.at = &place
 	if a.commitRow == 0 && a.loadedRow == 0 && a.filesFor == 0 {
 		// A file the files do not list, as one git ignores, by its path.

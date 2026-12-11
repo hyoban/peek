@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -39,7 +40,7 @@ type Icon struct {
 	Font  string
 	Char  string
 	Scale float32 // of the row's size
-	Color ui.Color
+	Color style.Color
 	SVG   *ui.SVG
 }
 
@@ -136,9 +137,9 @@ func For(p string, dark bool) Icon {
 	icon := Icon{Name: name, Font: family(g.font), Char: g.char, Scale: float32(g.size / 16)}
 	if c, ok := colours[colour]; ok {
 		if dark {
-			icon.Color = ui.Hex(c[0])
+			icon.Color = style.Hex(c[0])
 		} else {
-			icon.Color = ui.Hex(c[1])
+			icon.Color = style.Hex(c[1])
 		}
 	}
 	return icon
@@ -158,23 +159,28 @@ func Folder(p string, open, dark bool) *ui.SVG {
 // View draws the icon of the file at p in a square of size, in its colour,
 // or tint where that is not zero, as on a row chosen; muted is the colour
 // of an icon without one. An SVG keeps its colours, as VS Code keeps them.
-func View(c *ui.Context, p string, size float32, muted, tint ui.Color) ui.Element {
-	icon := For(p, c.Theme().Dark)
-	if icon.SVG != nil {
-		return ui.Image(c, icon.SVG).Size(size, size).Shrink(0)
-	}
-	color := icon.Color
-	switch {
-	case tint != (ui.Color{}):
-		color = tint
-	case color == (ui.Color{}):
-		color = muted
-	}
-	box := ui.Box(c).Size(size, size).Shrink(0).Center()
-	box.Children(func() {
-		ui.Text(c, icon.Char).Font(icon.Font).FontSize(size * icon.Scale).TextColor(color).SingleLine()
+func View(p string, size float32, muted, tint style.Color) ui.Element {
+	c := ui.Current()
+	box := ui.Box().Style(style.Width(size), style.Height(size), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center))
+	return box.Children(func() {
+		ui.DynamicOn(func() bool { return c.Theme().Dark }, func(dark bool) {
+			icon := For(p, dark)
+			if icon.SVG != nil {
+				ui.Image(icon.SVG).Style(style.Width(size), style.Height(size), style.NoShrink(true))
+				return
+			}
+			color := icon.Color
+			switch {
+			case tint != (style.Color{}):
+				color = tint
+			case color == (style.Color{}):
+				color = muted
+			}
+			// Not a single line, which a glyph wider than the square would
+			// be cut from whole.
+			ui.Text(icon.Char).Style(style.Font(icon.Font), style.FontSize(size*icon.Scale), style.TextColor(color))
+		})
 	})
-	return box
 }
 
 // pictures are the icons drawn as pictures, by name, size and theme.
@@ -192,23 +198,23 @@ type pictureKey struct {
 // list to colour as it colours text. It draws each icon once.
 func Picture(p string, size int, dark bool) (img image.Image, mask bool) {
 	icon := For(p, dark)
-	mask = icon.SVG == nil && icon.Color == (ui.Color{})
+	mask = icon.SVG == nil && icon.Color == (style.Color{})
 	k := pictureKey{name: icon.Name, size: size, dark: dark}
 	if pic, ok := pictures[k]; ok {
 		return pic, mask
 	}
-	pic := draw(size, func(c *ui.Context) {
+	pic := draw(size, func() {
 		if icon.SVG != nil {
-			ui.Image(c, icon.SVG).Size(float32(size), float32(size)).Shrink(0)
+			ui.Image(icon.SVG).Style(style.Width(float32(size)), style.Height(float32(size)), style.NoShrink(true))
 			return
 		}
 		color := icon.Color
 		if mask {
-			color = ui.Hex("#000000")
+			color = style.Hex("#000000")
 		}
 		// A glyph wider than the square overflows it on both sides, as
 		// the rows of the drawn tree show it.
-		ui.Text(c, icon.Char).Font(icon.Font).FontSize(float32(size) * icon.Scale).TextColor(color).SingleLine().Shrink(0)
+		ui.Text(icon.Char).Style(style.Font(icon.Font), style.FontSize(float32(size)*icon.Scale), style.TextColor(color), style.SingleLine(true), style.NoShrink(true))
 	})
 	pictures[k] = pic
 	return pic, mask
@@ -231,8 +237,8 @@ func FolderPicture(p string, open bool, size int, dark bool) image.Image {
 	if pic, ok := pictures[k]; ok {
 		return pic
 	}
-	pic := draw(size, func(c *ui.Context) {
-		ui.Image(c, svg).Size(float32(size), float32(size))
+	pic := draw(size, func() {
+		ui.Image(svg).Style(style.Width(float32(size)), style.Height(float32(size)))
 	})
 	pictures[k] = pic
 	return pic
@@ -241,11 +247,12 @@ func FolderPicture(p string, open bool, size int, dark bool) image.Image {
 // draw draws view in a square of size points, at twice that, over
 // nothing: in the middle of a larger one, then cut to what it drew, so
 // that a glyph wider than the square shows whole.
-func draw(size int, view func(c *ui.Context)) *image.RGBA {
+func draw(size int, view func()) *image.RGBA {
 	room := size * 2
-	pic := ui.Render(func(c *ui.Context) {
-		c.Root().Background(ui.Transparent)
-		ui.Row(c).Size(float32(room), float32(room)).Center().Children(func() { view(c) })
+	pic := ui.Render(func() {
+		c := ui.Current()
+		c.Root().Style(style.Background(style.Transparent))
+		ui.Row().Style(style.Width(float32(room)), style.Height(float32(room)), style.Align(style.Center), style.Justify(style.Center)).Children(func() { view() })
 	}, room, room, 2)
 	drawn := image.Rectangle{}
 	for y := pic.Rect.Min.Y; y < pic.Rect.Max.Y; y++ {

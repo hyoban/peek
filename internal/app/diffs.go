@@ -11,6 +11,7 @@ import (
 	"peek/internal/filekind"
 	"peek/internal/git"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -32,6 +33,8 @@ type fileDiff struct {
 	// flipped marks a diff shown the other way from its mark by a click
 	// on its header: a read one shown, or one not read folded.
 	flipped bool
+	// mounted counts the rows showing it, which its diff is kept for.
+	mounted int
 }
 
 // folded reports whether the diff folds away under its header.
@@ -59,7 +62,7 @@ func (a *app) resetDiffs() {
 		a.diffs = append(a.diffs, a.newDiff(a.changes[p]))
 	}
 	a.indexDiffs()
-	a.diffList = ui.ListState{}
+	a.diffList, a.diffScroll, a.diffPending = nil, ui.NewScrollState(), -1
 	a.scrollTarget, a.settledFirst = -1, -1
 }
 
@@ -84,12 +87,10 @@ func (a *app) openChanges(known map[string][]string) {
 			continue
 		}
 		if !isGroup(dir) || dir == groupPrefix+filekind.Names[filekind.Code] || !a.prefs().FoldKinds {
-			t.state.Open.Add(dir)
+			t.open.Add(dir)
 		}
 	}
-	if t.reveal != "" {
-		t.choose(t.reveal) // whose row the folders opened move
-	}
+	t.choose(t.chosen()) // whose row the folders opened move
 }
 
 func (a *app) indexDiffs() {
@@ -156,14 +157,16 @@ func (a *app) filesDiffs(files []string) []*fileDiff {
 }
 
 // lineCounts shows the lines added and deleted, green and red as GitHub's.
-func lineCounts(c *ui.Context, added, deleted int, onAccent bool) {
-	t := c.Theme()
-	plus, minus := statusColor(c, "A"), statusColor(c, "D")
-	if onAccent {
-		plus, minus = t.AccentText, t.AccentText
+func (a *app) lineCounts(counts func() (added, deleted int)) {
+	for _, n := range []struct {
+		status string
+		text   func() string
+	}{
+		{"A", func() string { added, _ := counts(); return fmt.Sprintf("+%d", added) }},
+		{"D", func() string { _, deleted := counts(); return fmt.Sprintf("−%d", deleted) }},
+	} {
+		ui.Text(on(a, n.text)).Style(style.FontSize(smallSize), style.Font(monoFamily), style.TextColor(func() style.Color { return statusColor(n.status) }), style.SingleLine(true), style.NoShrink(true))
 	}
-	ui.Textf(c, "+%d", added).FontSize(smallSize).Font(monoFamily).TextColor(plus).SingleLine().Shrink(0)
-	ui.Textf(c, "−%d", deleted).FontSize(smallSize).Font(monoFamily).TextColor(minus).SingleLine().Shrink(0)
 }
 
 // sumLines adds up the lines the changes of these diffs add and delete.
@@ -191,16 +194,16 @@ func countRead(diffs []*fileDiff) int {
 func (a *app) readMenu(m *ui.Menu, item string) {
 	diffs := a.diffsUnder(item)
 	n := countRead(diffs)
-	if m.Item("Mark as Viewed").Icon(menuIcon("eye")).Disabled(n == len(diffs)).Chosen() {
+	m.Item("Mark as Viewed").Icon(menuIcon("eye")).Disabled(n == len(diffs)).OnClick(a.do(func() {
 		for _, d := range diffs {
 			a.setRead(d, true)
 		}
-	}
-	if m.Item("Mark as Not Viewed").Icon(menuIcon("eye.slash")).Disabled(n == 0).Chosen() {
+	}))
+	m.Item("Mark as Not Viewed").Icon(menuIcon("eye.slash")).Disabled(n == 0).OnClick(a.do(func() {
 		for _, d := range diffs {
 			a.setRead(d, false)
 		}
-	}
+	}))
 }
 
 // readFile reports whether the file's diff is marked read.
@@ -240,8 +243,8 @@ func (a *app) releaseFarDiffs() {
 	if total <= heldLines {
 		return
 	}
-	first, last := a.diffList.Visible()
-	lo, hi := diffFile(first)-2, diffFile(last)+2
+	first, last := a.visibleRows()
+	lo, hi := diffFile(first)-2, diffFile(last-1)+2
 	distance := func(i int) int { return max(lo-i, i-hi, 0) }
 	slices.SortFunc(loaded, func(i, j int) int { return distance(j) - distance(i) })
 	for _, i := range loaded {
@@ -249,13 +252,31 @@ func (a *app) releaseFarDiffs() {
 		if total <= heldLines || distance(i) == 0 {
 			return
 		}
-		if _, selected := d.state.SelectedLines(); selected || d.loading || a.change.file == d.change.Path ||
+		if _, selected := d.state.SelectedLines(); selected || d.mounted > 0 || d.loading || a.change.file == d.change.Path ||
 			slices.ContainsFunc(a.commentsOf(d), func(cm *comment) bool { return cm.editing }) {
 			continue
 		}
 		total -= lines(d)
 		d.state, d.stale = nil, false
 	}
+}
+
+// visibleRows are the rows of the diffs in view, from first until before
+// last, none before the list is laid out.
+func (a *app) visibleRows() (first, last int) {
+	if a.diffList == nil {
+		return 0, 0
+	}
+	return a.diffList.Visible()
+}
+
+// scrollDiffs scrolls the row of the diffs to the top, once they show.
+func (a *app) scrollDiffs(row int) {
+	if a.diffList == nil {
+		a.diffPending = row
+		return
+	}
+	a.diffList.ScrollTo(row, style.Start)
 }
 
 // scrollToFile shows the file's diff at the top of the column, as a click
@@ -269,22 +290,25 @@ func (a *app) scrollToFile(p string) {
 		if i == 0 {
 			row = 0
 		}
-		a.diffList.ScrollTo(row, ui.Start)
+		a.scrollDiffs(row)
 	}
 }
 
 // followScroll chooses in the tree the file at the top of the column as
-// the user scrolls, once a scroll the tree asked for has come.
-func (a *app) followScroll(c *ui.Context) {
-	if len(a.diffs) == 0 {
+// the user scrolls, once a scroll the tree asked for has come. It runs as
+// the diffs scroll.
+func (a *app) followScroll() {
+	first, last := a.visibleRows()
+	if len(a.diffs) == 0 || last <= first || a.diffScroll.Scrolling() { // gliding to a change (markChange)
 		return
 	}
-	first, last := a.diffList.Visible()
 	if a.scrollTarget >= 0 {
-		if row := headerRow(a.scrollTarget); row >= first && row <= last {
-			a.scrollTarget, a.settledFirst = -1, first
+		row := headerRow(a.scrollTarget)
+		a.scrollTarget = -1
+		if row >= first && row < last {
+			a.settledFirst = first
+			return
 		}
-		return
 	}
 	if first == a.settledFirst {
 		return
@@ -297,51 +321,83 @@ func (a *app) followScroll(c *ui.Context) {
 	if p := a.diffs[i].change.Path; p != a.file {
 		a.file = p
 		a.changeTree.show(p)
-		c.Services().Invalidate() // for the tree to choose it
+		a.changed()
 	}
 }
 
-func (a *app) diffPane(c *ui.Context) {
-	title, detail := "", ""
-	if cm, ok := a.current(); ok {
-		title = cm.Subject
+// diffItem is a row of the stacked diffs: of a file, or the message.
+type diffItem struct {
+	key diffRowKey
+	d   *fileDiff
+}
+
+// diffItems are the rows of the stacked diffs.
+func (a *app) diffItems() []diffItem {
+	items := make([]diffItem, 0, len(a.diffs)*2+1)
+	items = append(items, diffItem{})
+	for _, d := range a.diffs {
+		p := d.change.Path
+		items = append(items, diffItem{diffRowKey{true, p}, d}, diffItem{diffRowKey{false, p}, d})
 	}
-	if n := len(a.diffs); n > 0 {
-		detail = count(n, "file")
-	}
-	jumpBar(c, title, a.github, func() {
-		mutedDetail(c, detail)()
-		if len(a.diffs) > 0 {
-			a.commentsButton(c)
-			toolGroup(c, "Diff Toolbar", func() {
-				a.changeButtons(c)
-				a.layoutButton(c)
+	return items
+}
+
+func (a *app) diffPane() {
+	any := func() bool { return len(a.diffs) > 0 }
+	jumpBar(on(a, func() string {
+		cm, _ := a.current()
+		return cm.Subject
+	}), on(a, func() string { return a.github }), func() {
+		a.when(any, func() {
+			mutedDetail(on(a, func() string { return count(len(a.diffs), "file") }))
+			a.commentsButton()
+			a.toolGroup("Diff Toolbar", func() {
+				a.changeButtons()
+				a.layoutButton()
 			})
-		}
+		})
 	}, func() {
-		if len(a.diffs) == 0 {
-			emptyNote(c, "No changes")
-			return
+		type shown struct {
+			any bool
+			gen int
 		}
-		a.diffList.Header = isHeader
-		a.diffList.Key = func(row int) any {
-			if row == 0 {
-				return "message"
-			}
-			return diffRowKey{isHeader(row), a.diffs[diffFile(row)].change.Path}
-		}
-		ui.List(c.Key("diffs"), &a.diffList, len(a.diffs)*2+1, func(row int) {
-			if row == 0 {
-				a.commitMessage(c)
+		part(a, func() shown { return shown{any(), a.diffGen} }, func(s shown) {
+			if !s.any {
+				emptyNote("No changes")
 				return
 			}
-			d := a.diffs[diffFile(row)]
-			if isHeader(row) {
-				a.diffHeader(c, d)
-				return
-			}
-			a.diffBody(c, d)
-		}).Grow(1).FillWidth().Label("Diffs")
+			a.diffsView()
+		})
+	})
+}
+
+// diffsView is the list of the stacked diffs, where it was before another
+// mode showed.
+func (a *app) diffsView() {
+	list := ui.List(on(a, a.diffItems), func(it diffItem) diffRowKey { return it.key }, func(it diffItem, _ ui.ListRow) {
+		switch {
+		case it.d == nil:
+			a.commitMessage()
+		case it.key.header:
+			a.diffHeader(it.d)
+		default:
+			a.diffBody(it.d)
+		}
+	}).Header(func(it diffItem) bool { return it.key.header })
+	list.TrackScroll(a.diffScroll).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Label("Diffs")
+	a.diffList = list
+	ui.OnCleanup(func() {
+		if a.diffList == list {
+			a.diffList = nil
+		}
+	})
+	if row := a.diffPending; row >= 0 {
+		a.diffPending = -1
+		a.scrollDiffs(row)
+	}
+	ui.Watch(a.diffScroll.Y, func(_, _ float32) {
+		a.followScroll()
+		a.releaseFarDiffs()
 	})
 }
 
@@ -349,65 +405,82 @@ func (a *app) diffPane(c *ui.Context) {
 // header over it: who made the commit and when, its hash, and its message,
 // to read at a glance, its subject being the jump bar's. The work tree has
 // none, and the branch's changes their pull request's, where there is one.
-func (a *app) commitMessage(c *ui.Context) {
-	if pr := a.shownPull(); pr != nil {
-		a.pullHeader(c, pr)
-		return
+func (a *app) commitMessage() {
+	type message struct {
+		pull *git.BranchPull
+		hash string
 	}
-	cm, ok := a.current()
-	if !ok || cm.Hash == git.Worktree || git.IsRange(cm.Hash) {
-		// A line, not nothing, for the list to keep its place by it at the
-		// top: a pull request's header, read later, then grows down from
-		// it, not up out of sight.
-		ui.Row(c).FillWidth().Height(1)
-		return
-	}
-	t := c.Theme()
-	services := c.Services()
-	ui.Column(c).FillWidth().Gap(t.Space(3)).Padding(t.Space(3), t.Space(4), t.Space(4), t.Space(4)).Children(func() {
-		ui.Row(c).FillWidth().Gap(t.Space(4)).AlignItems(ui.Start).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(t.Space(1.5)).Children(func() {
-				a.personLine(c, git.Person{Name: cm.Author, Email: cm.Email}, "")
+	part(a, func() message {
+		cm, ok := a.current()
+		if pr := a.shownPull(); pr != nil {
+			return message{pull: pr}
+		}
+		if !ok || git.IsRange(cm.Hash) {
+			return message{hash: git.Worktree}
+		}
+		return message{hash: cm.Hash}
+	}, func(m message) {
+		if m.pull != nil {
+			a.pullHeader(m.pull)
+			return
+		}
+		cm, ok := a.current()
+		if !ok || m.hash == git.Worktree {
+			// A line, not nothing, for the list to keep its place by it at the
+			// top: a pull request's header, read later, then grows down from
+			// it, not up out of sight.
+			ui.Row().Style(style.Width(style.Fill), style.Height(1))
+			return
+		}
+		a.messageView(cm)
+	})
+}
+
+// messageView is commitMessage's of a commit.
+func (a *app) messageView(cm git.Commit) {
+	c := ui.Current()
+	ui.Column().Style(style.Width(style.Fill), style.Gap(sp(3)), style.Padding(sp(3), sp(4), sp(4), sp(4))).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(sp(4)), style.Align(style.Start)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(sp(1.5))).Children(func() {
+				a.personLine(git.Person{Name: cm.Author, Email: cm.Email}, "")
 				for _, co := range cm.CoAuthors {
-					a.personLine(c, co, "Co-author")
+					a.personLine(co, "Co-author")
 				}
 			})
-			ui.Column(c).Shrink(0).AlignItems(ui.End).Gap(t.Space(0.5)).Children(func() {
-				ui.Text(c, cm.Time.Format("Monday, January 2, 2006 at 15:04")).FontSize(smallSize).TextColor(t.TextMuted).SingleLine()
+			ui.Column().Style(style.NoShrink(true), style.Align(style.End), style.Gap(sp(0.5))).Children(func() {
+				ui.Text(cm.Time.Format("Monday, January 2, 2006 at 15:04")).Style(style.FontSize(smallSize), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 				if len(cm.Tags) > 0 {
-					a.commitTags(c, cm.Tags)
+					commitTags(cm.Tags)
 				}
-				ui.Text(c, cm.Short).FontSize(smallSize).Font(monoFamily).TextColor(t.TextMuted).SingleLine().
+				ui.Text(cm.Short).Style(style.FontSize(smallSize), style.Font(monoFamily), style.TextColor(style.Palette.TextMuted), style.SingleLine(true)).
 					Tooltip(cm.Hash).ContextMenu(func(m *ui.Menu) {
-					if m.Item("Copy Commit Hash").Icon(menuIcon("number")).Chosen() {
-						services.WriteClipboard(cm.Hash)
+					m.Item("Copy Commit Hash").Icon(menuIcon("number")).OnClick(func() {
+						c.WriteClipboard(cm.Hash)
 						c.Toast("Commit Hash Copied")
-					}
+					})
 				})
 			})
 		})
 		if body := strings.TrimSpace(cm.Body); body != "" {
-			ui.Text(c, body).TextColor(t.Text).Selectable().FillWidth()
+			ui.Text(body).Style(style.TextColor(style.Palette.Text), style.Width(style.Fill)).Selectable()
 		}
 	})
 }
 
 // commitTags are the tags on a commit, each in a capsule of its own.
-func (a *app) commitTags(c *ui.Context, tags []string) {
-	t := c.Theme()
-	services := c.Services()
-	ui.Row(c).Gap(t.Space(1)).AlignItems(ui.Center).Children(func() {
+func commitTags(tags []string) {
+	c := ui.Current()
+	ui.Row().Style(style.Gap(sp(1)), style.Align(style.Center)).Children(func() {
 		for _, tag := range tags {
-			ui.Row(c.Key("tag:"+tag)).Gap(t.Space(1)).AlignItems(ui.Center).Padding(0, t.Space(1.5)).
-				Radius(999).Background(t.TextMuted.Alpha(0.12)).TextColor(t.TextMuted).Tooltip("Tag " + tag).
+			ui.Row().Style(style.Gap(sp(1)), style.Align(style.Center), style.Padding(0, sp(1.5)), style.Radius(999), style.Background(style.Palette.TextMuted.Alpha(0.12)), style.TextColor(style.Palette.TextMuted)).Tooltip("Tag " + tag).
 				ContextMenu(func(m *ui.Menu) {
-					if m.Item("Copy Tag Name").Icon(menuIcon("tag")).Chosen() {
-						services.WriteClipboard(tag)
+					m.Item("Copy Tag Name").Icon(menuIcon("tag")).OnClick(func() {
+						c.WriteClipboard(tag)
 						c.Toast("Tag Name Copied")
-					}
+					})
 				}).Children(func() {
-				tagIcon.show(c, 10).Shrink(0)
-				ui.Text(c, tag).FontSize(smallSize).FontWeight(500).SingleLine()
+				tagIcon.show(10).Style(style.NoShrink(true))
+				ui.Text(tag).Style(style.FontSize(smallSize), style.FontWeight(500), style.SingleLine(true))
 			})
 		}
 	})
@@ -417,77 +490,121 @@ func (a *app) commitTags(c *ui.Context, tags []string) {
 // which the diff's find bar and the match it finds show below.
 const diffHeaderHeight = 32
 
+// selectedLines are the lines of a diff selected by their numbers, ok
+// where there are any to refer to.
+type selectedLines struct {
+	editor.DiffLineRange
+	ok bool
+}
+
+func (d *fileDiff) selected() selectedLines {
+	if d.state == nil || d.patch {
+		return selectedLines{}
+	}
+	r, ok := d.state.SelectedLines()
+	return selectedLines{r, ok}
+}
+
 // diffHeader is a file's bar, pinned while its diff scrolls.
-func (a *app) diffHeader(c *ui.Context, d *fileDiff) {
-	t := c.Theme()
-	ch := d.change
-	dir, name := path.Split(ch.Path)
-	bar := ui.Row(c).FillWidth().Height(diffHeaderHeight).AlignItems(ui.Center).Gap(t.Space(2)).Padding(0, t.Space(4)).
-		Background(t.Surface).BorderColor(t.Border.Alpha(0.6)).BorderWidth(0, 0, 1)
-	services := c.Services()
+func (a *app) diffHeader(d *fileDiff) {
+	p := d.change.Path
+	dir, name := path.Split(p)
+	bar := ui.Row().Style(style.Width(style.Fill), style.Height(diffHeaderHeight), style.Align(style.Center), style.Gap(sp(2)), style.Padding(0, sp(4)), style.Background(style.Palette.Surface), style.BorderColor(style.Palette.Border.Alpha(0.6)), style.BorderWidth(0, 0, 1))
 	bar.ContextMenu(func(m *ui.Menu) {
-		a.readMenu(m, ch.Path)
+		a.readMenu(m, p)
 		m.Separator()
-		a.linesMenu(c, m, d)
+		a.linesMenu(m, d)
 		m.Separator()
 		a.discardMenu(m, []*fileDiff{d})
 		m.Separator()
-		a.fileMenu(services, m, ch.Path, false)
+		a.fileMenu(m, p, false)
 	})
 	// A click on a file's bar folds its diff or shows it again, as
 	// GitHub's do, leaving its mark as it was. The arrow, not a pointing
 	// hand, tells it, as the hand is for links on a Mac.
-	bar.KeepFocus().OnClick(func() { d.flipped = !d.flipped })
+	bar.KeepFocus().OnClick(a.do(func() { d.flipped = !d.flipped }))
 	bar.Children(func() {
-		chevron := chevronIcon.show(c, 10).Shrink(0).TextColor(t.TextMuted)
-		if d.folded() {
-			chevron.Rotate(-90)
-		}
-		fileicons.View(c, ch.Path, 16, t.TextMuted, ui.Color{})
+		chevronIcon.show(10).Style(style.NoShrink(true), style.TextColor(style.Palette.TextMuted), style.Rotate(on(a, func() float32 {
+			return foldAngle(d.folded())
+		})))
+		fileicons.View(p, 16, style.Palette.TextMuted, style.Color{})
 		// The name first, then where it is, as Xcode's jump bar.
-		ui.Text(c, name).FontWeight(600).SingleLine().Shrink(0)
-		where := strings.TrimSuffix(dir, "/")
-		if ch.Old != ch.Path {
-			where = "from " + ch.Old
-		}
-		ui.Text(c, where).FontSize(smallSize).TextColor(t.TextMuted).SingleLine().Ellipsis("…").TruncateMiddle().Grow(1).MinWidth(0)
-		if d.state != nil {
-			if r, ok := d.state.SelectedLines(); ok && !d.patch {
-				a.linesButton(c, d, r)
+		ui.Text(name).Style(style.FontWeight(600), style.SingleLine(true), style.NoShrink(true))
+		ui.Text(on(a, func() string {
+			if d.change.Old != p {
+				return "from " + d.change.Old
 			}
-			added, deleted := d.state.Stats()
-			lineCounts(c, added, deleted, false)
-		}
-		statusMark(c, ch.Status, false)
+			return strings.TrimSuffix(dir, "/")
+		})).Style(style.FontSize(smallSize), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0)).TruncateMiddle()
+		part(a, d.selected, func(r selectedLines) {
+			if r.ok {
+				a.linesButton(d, r.DiffLineRange)
+			}
+		})
+		a.when(func() bool { return d.state != nil }, func() {
+			a.lineCounts(func() (int, int) {
+				if d.state == nil {
+					return 0, 0
+				}
+				return d.state.Stats()
+			})
+		})
+		statusMark(on(a, func() string { return d.change.Status }))
 		// Marked read, as GitHub's Viewed, which folds the diff away.
-		ui.Checkbox(c.Key("read:"+ch.Path), &d.read, "Viewed").FontSize(smallSize).Shrink(0).
-			OnClick(func() { a.setRead(d, d.read) })
+		ui.Checkbox(bound(a, func() bool { return d.read }, func(read bool) { a.setRead(d, read) }), "Viewed").Style(style.FontSize(smallSize), style.NoShrink(true))
 	})
 }
 
-func (a *app) diffBody(c *ui.Context, d *fileDiff) {
-	t := c.Theme()
-	if (d.state == nil && d.picture == nil && d.note == "" || d.stale) && !d.loading {
-		a.loadDiff(d) // for its counts too, where it is read
+// foldAngle turns the chevron of what folds: down while it shows, and to
+// the side while it is folded.
+func foldAngle(folded bool) float32 {
+	if folded {
+		return -90
 	}
-	switch {
-	case d.folded():
-		ui.Row(c).FillWidth().Height(0)
-	case d.note != "":
-		ui.Text(c, d.note).TextColor(t.TextMuted).Padding(t.Space(4), t.Space(3))
-	case d.picture != nil:
-		pictureDiffView(c, d.picture)
-	case d.state == nil:
-		ui.Row(c).FillWidth().Padding(t.Space(4), t.Space(3)).Children(func() { ui.Spinner(c).Label("Loading") })
-	default:
-		a.configure(c, d)
-		// The room below is the column's: a diff as high as its lines
-		// (FitContent) takes its height with its padding, which would
-		// cover its last line.
-		ui.Column(c).FillWidth().Padding(0, 0, t.Space(4)).Children(func() {
-			editor.DiffView(c.Key("diff:"+d.change.Path), d.state).FillWidth()
-		})
+	return 0
+}
+
+func (a *app) diffBody(d *fileDiff) {
+	d.mounted++
+	ui.OnCleanup(func() { d.mounted-- })
+	ui.Watch(on(a, func() bool {
+		return (d.state == nil && d.picture == nil && d.note == "" || d.stale) && !d.loading
+	}), func(load, _ bool) {
+		if load {
+			a.loadDiff(d) // for its counts too, where it is read
+		}
+	})
+	type body struct {
+		folded  bool
+		note    string
+		picture *pictureDiff
+		state   *editor.DiffState
 	}
+	part(a, func() body {
+		if d.folded() {
+			return body{folded: true}
+		}
+		return body{note: d.note, picture: d.picture, state: d.state}
+	}, func(b body) {
+		switch {
+		case b.folded:
+			ui.Row().Style(style.Width(style.Fill), style.Height(0))
+		case b.note != "":
+			ui.Text(b.note).Style(style.TextColor(style.Palette.TextMuted), style.Padding(sp(4), sp(3)))
+		case b.picture != nil:
+			pictureDiffView(b.picture)
+		case b.state == nil:
+			ui.Row().Style(style.Width(style.Fill), style.Padding(sp(4), sp(3))).Children(func() { ui.Spinner().Label("Loading") })
+		default:
+			a.followDiff(d)
+			// The room below is the column's: a diff as high as its lines
+			// (FitContent) takes its height with its padding, which would
+			// cover its last line.
+			ui.Column().Style(style.Width(style.Fill), style.Padding(0, 0, sp(4))).Children(func() {
+				editor.DiffView(b.state).Style(style.Width(style.Fill))
+			})
+		}
+	})
 }
 
 // loadDiff reads the file's texts and diffs them off the UI thread.

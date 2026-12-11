@@ -16,7 +16,9 @@ import (
 	"peek/internal/review"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 // settings are the user's choices, which the Settings window shows and
@@ -73,12 +75,12 @@ var (
 )
 
 // codeFont is the font of code as the user chose it.
-func (s settings) codeFont() ui.Font {
+func (s settings) codeFont() editor.Font {
 	family := s.CodeFont
 	if family == "" {
 		family = monoFamily
 	}
-	return ui.Font{Family: family, Size: float32(s.CodeSize)}
+	return editor.Font{Family: family, Size: float32(s.CodeSize)}
 }
 
 const settingsFile = "settings.json"
@@ -170,8 +172,9 @@ func (p *projects) setPrefs(s settings) {
 		p.chosen = new(settings)
 	}
 	*p.chosen = s
-	if p.settings != nil {
-		p.settings.shown = s
+	if w := p.settings; w != nil {
+		w.shown = s
+		w.changed()
 	}
 	if s == old {
 		return
@@ -189,14 +192,17 @@ func (p *projects) setPrefs(s settings) {
 		}
 		if s.WrapLines != old.WrapLines && a.code != nil {
 			a.code.SoftWrap = s.WrapLines
+			a.code.Refresh()
 		}
 		if s.codeFont() != old.codeFont() {
 			if a.code != nil {
 				a.code.Font = s.codeFont()
+				a.code.Refresh()
 			}
 			for _, d := range a.diffs {
 				if d.state != nil {
 					d.state.Font = s.codeFont()
+					d.state.Refresh()
 				}
 			}
 		}
@@ -204,6 +210,7 @@ func (p *projects) setPrefs(s settings) {
 			for _, d := range a.diffs {
 				if d.state != nil {
 					d.state.IgnoreWhitespace = s.IgnoreWhitespace
+					d.state.Refresh()
 				}
 			}
 		}
@@ -213,10 +220,8 @@ func (p *projects) setPrefs(s settings) {
 			a.fetchIfDue()
 		}
 	}
+	p.changed()
 	p.syncMenu()
-	if p.win != nil {
-		p.win.Update(func() {})
-	}
 }
 
 // appearances are the settings' appearances, as appearanceChoices
@@ -258,9 +263,11 @@ func (p *projects) fetchEvery() time.Duration {
 // each a form of the user's choices, the window as tall as the pane.
 type settingsWindow struct {
 	win *mygo.Window
-	tab int
-	// shown are the choices as the form binds them, which each pass takes
-	// (takeSettings), and launch, layout and fetch the pop-up buttons'.
+	tab *ui.Signal[int]
+	// rev counts the changes of what follows, which the form shows.
+	rev *ui.Signal[int]
+	// shown are the choices as the form sets them, which takeSettings
+	// takes, and launch, layout and fetch the pop-up buttons'.
 	shown                 settings
 	launch, layout, fetch string
 	appearance            string
@@ -270,9 +277,30 @@ type settingsWindow struct {
 	// opens; login whether Peek opens at login, as the system has it.
 	fonts           []string
 	login, wasLogin bool
-	codex           string  // where the Codex CLI is, "" for nowhere
-	body            float32 // the pane's height, as laid out last
-	height          int     // the content's, as the window was given it
+	codex           string // where the Codex CLI is, "" for nowhere
+	height          int    // the content's, as the window was given it
+}
+
+// changed shows in the form what changed of the choices.
+func (w *settingsWindow) changed() { w.rev.Set(w.rev.Peek() + 1) }
+
+// setting returns a signal for a control of the form over one of the
+// choices, which the user's go to at once.
+func setting[T comparable](p *projects, field *T) *ui.Signal[T] {
+	w := p.settings
+	sig := ui.NewSignal(*field)
+	ui.Watch(func() T {
+		w.rev.Get()
+		return *field
+	}, func(v, _ T) { sig.Set(v) })
+	ui.Watch(sig.Get, func(v, _ T) {
+		if v != *field {
+			*field = v
+			p.takeSettings()
+			w.changed()
+		}
+	})
+	return sig
 }
 
 // settingsTab is a pane, its SF Symbol in the toolbar over its name.
@@ -337,7 +365,7 @@ func (p *projects) showSettings() {
 		return
 	}
 	s := p.prefs()
-	w := &settingsWindow{shown: s, launch: launchChoices[0], layout: layoutChoices[0], fetch: minutesLabel(s.FetchMinutes), height: 360}
+	w := &settingsWindow{tab: ui.NewSignal(0), rev: ui.NewSignal(0), shown: s, launch: launchChoices[0], layout: layoutChoices[0], fetch: minutesLabel(s.FetchMinutes), height: 360}
 	if !s.Reopen {
 		w.launch = launchChoices[1]
 	}
@@ -352,7 +380,7 @@ func (p *projects) showSettings() {
 	w.codex, _ = codex.Executable()
 	p.settings = w
 	w.win = mygo.NewWindow(mygo.WindowOptions{
-		Title:             settingsTabs[w.tab].name,
+		Title:             settingsTabs[0].name,
 		Width:             settingsWidth,
 		Height:            w.height,
 		UseContentSize:    true,
@@ -366,7 +394,10 @@ func (p *projects) showSettings() {
 	// The families, which take a while to list the first time.
 	go func() {
 		fonts := monospacedFamilies()
-		win.Update(func() { w.fonts = fonts })
+		win.Update(func() {
+			w.fonts = fonts
+			w.changed()
+		})
 	}()
 	win.OnClosed(func() {
 		if p.settings != nil && p.settings.win == win {
@@ -388,8 +419,7 @@ func (p *projects) setOpenAtLogin(open bool) {
 	w.wasLogin = open
 }
 
-// takeSettings takes the choices the form changed, as the pass after the
-// change starts.
+// takeSettings takes the choices the form changed.
 func (p *projects) takeSettings() {
 	w := p.settings
 	s := w.shown
@@ -427,165 +457,169 @@ func (p *projects) takeSettings() {
 	}
 }
 
-func (p *projects) settingsView(c *ui.Context) {
+func (p *projects) settingsView() {
+	c := ui.Current()
 	w := p.settings
 	if w == nil {
 		return
 	}
-	p.takeSettings()
-	t := c.Theme()
 	// AppKit's settings window: the system's title bar and preference
 	// toolbar, the panes its buttons, and a form of AppKit's controls.
 	if w.win != nil {
-		var items []mygo.ToolbarItem
-		for i, tab := range settingsTabs {
-			items = append(items, mygo.ToolbarItem{ID: tab.name, Symbol: tab.symbol, Label: tab.name, Click: func() {
-				if w.tab != i {
-					w.tab = i
-					w.win.SetTitle(tab.name) // the Window menu’s name for it
-				}
-			}})
-		}
-		w.win.SetToolbar(&mygo.Toolbar{Items: items, Style: mygo.ToolbarPreference, Selected: settingsTabs[w.tab].name})
-	}
-	body := ui.Column(c).Key("pane:"+settingsTabs[w.tab].name).FillWidth().Padding(t.Space(5), 0, t.Space(5), 0)
-	w.body = body.Bounds().H
-	body.Children(func() {
-		// One form, its labels aligned over the separators between its
-		// sections.
-		ui.Form(c, func() {
-			switch w.tab {
-			case 0:
-				p.generalSettings(c)
-			case 1:
-				p.navigationSettings(c)
-			case 2:
-				p.textEditingSettings(c)
-			case 3:
-				p.sourceControlSettings(c)
-			case 4:
-				p.intelligenceSettings(c)
+		ui.Watch(w.tab.Get, func(shown, _ int) {
+			var items []mygo.ToolbarItem
+			for i, tab := range settingsTabs {
+				items = append(items, mygo.ToolbarItem{ID: tab.name, Symbol: tab.symbol, Label: tab.name, Click: func() { w.tab.Set(i) }})
 			}
-		}).Gap(t.Space(4))
-	})
+			w.win.SetTitle(settingsTabs[shown].name) // the Window menu’s name for it
+			w.win.SetToolbar(&mygo.Toolbar{Items: items, Style: mygo.ToolbarPreference, Selected: settingsTabs[shown].name})
+		})
+	}
 	// The window's own color behind the form, as AppKit's settings
 	// windows have: its controls show through the content onto it, and
 	// a background of the content's would frame each of them.
-	c.Root().Background(ui.Transparent)
-	// The window as tall as the pane, its top where it is, as AppKit's
-	// preference windows change panes.
-	if w.body == 0 {
-		// A pane just shown has no height before it is laid out: the
-		// next pass reads it.
-		c.Services().Invalidate()
-	} else if h := int(math.Ceil(float64(w.body))); h != w.height && w.win != nil {
-		// Asking the window its size here would wait on the thread this
-		// builds on: the height it was last given is kept instead.
-		w.height = h
-		w.win.SetContentSize(settingsWidth, h)
-	}
+	c.Root().Style(style.Background(style.Transparent))
+	ui.DynamicOn(w.tab.Get, func(tab int) {
+		body := ui.Column().Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(sp(5), 0, sp(5), 0)).Children(func() {
+			// One form, its labels aligned over the separators between its
+			// sections.
+			ui.Form(func() {
+				switch tab {
+				case 0:
+					p.generalSettings()
+				case 1:
+					p.navigationSettings()
+				case 2:
+					p.textEditingSettings()
+				case 3:
+					p.sourceControlSettings()
+				case 4:
+					p.intelligenceSettings()
+				}
+			}).Style(style.Gap(sp(4)))
+		})
+		// The window as tall as the pane, its top where it is, as AppKit's
+		// preference windows change panes.
+		ui.Watch(func() int { return int(math.Ceil(float64(body.Size().Get().Height))) }, func(h, _ int) {
+			// Asking the window its size here would wait on the thread this
+			// runs on: the height it was last given is kept instead.
+			if h > 0 && h != w.height && w.win != nil {
+				w.height = h
+				w.win.SetContentSize(settingsWidth, h)
+			}
+		})
+	})
 }
 
 // settingsField is a field of a pane: its label, with a colon, ending a
 // little before the window's middle, its control and its description
 // after, as the forms of AppKit's preference windows.
-func settingsField(c *ui.Context, label string, fn func()) ui.Element {
-	return ui.Field(c, label+":", fn).Padding(0, settingsInset/2, 0, settingsInset)
+func settingsField(label string, fn func()) *ui.FieldElement {
+	field := ui.Field(label+":", fn)
+	field.Style(style.Padding(0, settingsInset/2, 0, settingsInset))
+	return field
 }
 
 // settingsSection separates a pane's sections, across the window.
-func settingsSection(c *ui.Context) {
-	ui.Divider(c)
+func settingsSection() {
+	ui.Divider()
 }
 
-func (p *projects) generalSettings(c *ui.Context) {
+func (p *projects) generalSettings() {
 	w := p.settings
 	s := &w.shown
-	settingsField(c, "Appearance", func() {
-		ui.NativePopUpButton(c.Key("appearance"), &w.appearance, appearanceChoices).Width(220)
+	settingsField("Appearance", func() {
+		ui.NativePopUpButton(setting(p, &w.appearance), appearanceChoices).Style(style.Width(220))
 	}).Description("System follows the appearance chosen in System Settings.")
-	settingsSection(c)
-	settingsField(c, "At Launch", func() {
-		ui.NativePopUpButton(c.Key("launch"), &w.launch, launchChoices).Width(220)
+	settingsSection()
+	settingsField("At Launch", func() {
+		ui.NativePopUpButton(setting(p, &w.launch), launchChoices).Style(style.Width(220))
 	}).Description("A repository opened from Terminal or Finder opens either way.")
-	settingsField(c, "Login", func() {
-		ui.NativeCheckbox(c.Key("login"), &w.login, "Open Peek at login")
+	settingsField("Login", func() {
+		ui.NativeCheckbox(setting(p, &w.login), "Open Peek at login")
 	}).Description("Shown in the menu bar, it opens there alone.")
-	settingsSection(c)
-	settingsField(c, "Menu Bar", func() {
-		ui.NativeCheckbox(c.Key("menuBar"), &s.MenuBar, "Show Peek in the menu bar instead of the Dock")
+	settingsSection()
+	settingsField("Menu Bar", func() {
+		ui.NativeCheckbox(setting(p, &s.MenuBar), "Show Peek in the menu bar instead of the Dock")
 	}).Description("Its menu lists recent repositories, their changes and commits to pull.")
-	settingsField(c, "When Inactive", func() {
-		ui.NativeCheckbox(c.Key("hideInactive"), &s.HideInactive, "Hide Peek as another app comes to the front")
+	settingsField("When Inactive", func() {
+		ui.NativeCheckbox(setting(p, &s.HideInactive), "Hide Peek as another app comes to the front")
 	})
-	settingsSection(c)
-	settingsField(c, "Notifications", func() {
-		ui.NativeCheckbox(c.Key("notify"), &s.Notify, "Notify when Ship, a review or an answer finishes")
+	settingsSection()
+	settingsField("Notifications", func() {
+		ui.NativeCheckbox(setting(p, &s.Notify), "Notify when Ship, a review or an answer finishes")
 	}).Description("Only while you are not looking at the repository.")
 }
 
-func (p *projects) navigationSettings(c *ui.Context) {
+func (p *projects) navigationSettings() {
 	s := &p.settings.shown
-	settingsField(c, "Files", func() {
-		ui.NativeCheckbox(c.Key("nest"), &s.NestFiles, "Nest related files")
+	settingsField("Files", func() {
+		ui.NativeCheckbox(setting(p, &s.NestFiles), "Nest related files")
 	}).Description("Lists companions, such as go.sum, under their file, as VS Code’s file nesting does.")
-	settingsSection(c)
-	settingsField(c, "Changes", func() {
-		ui.NativeCheckbox(c.Key("foldKinds"), &s.FoldKinds, "Fold tests, docs and generated files as viewed")
+	settingsSection()
+	settingsField("Changes", func() {
+		ui.NativeCheckbox(setting(p, &s.FoldKinds), "Fold tests, docs and generated files as viewed")
 	}).Description("Their groups start closed; selecting a file still opens its diff.")
 }
 
-func (p *projects) textEditingSettings(c *ui.Context) {
+func (p *projects) textEditingSettings() {
 	w := p.settings
 	s := &w.shown
-	settingsField(c, "Font", func() {
-		ui.Row(c).Gap(c.Theme().Space(2)).AlignItems(ui.Center).Children(func() {
-			fonts := append([]string{defaultFont}, w.fonts...)
-			if !slices.Contains(fonts, w.font) {
-				fonts = append(fonts, w.font) // until the families are read
-			}
-			ui.NativePopUpButton(c.Key("font"), &w.font, fonts).Width(220)
+	settingsField("Font", func() {
+		ui.Row().Style(style.Gap(sp(2)), style.Align(style.Center)).Children(func() {
+			ui.NativePopUpButton(setting(p, &w.font), func() []string {
+				w.rev.Get()
+				fonts := append([]string{defaultFont}, w.fonts...)
+				if !slices.Contains(fonts, w.font) {
+					fonts = append(fonts, w.font) // until the families are read
+				}
+				return fonts
+			}).Style(style.Width(220))
 			var sizes []string
 			for _, size := range codeSizes {
 				sizes = append(sizes, sizeLabel(size))
 			}
-			ui.NativePopUpButton(c.Key("size"), &w.size, sizes)
+			ui.NativePopUpButton(setting(p, &w.size), sizes)
 		})
 	}).Description("Of diffs and files. Default is MonoLisa where it is installed, else the system’s monospaced font.")
-	settingsField(c, "Theme", func() {
+	settingsField("Theme", func() {
 		var names []string
 		for _, ch := range codeThemeChoices {
 			names = append(names, ch.name)
 		}
-		ui.NativePopUpButton(c.Key("codeTheme"), &w.codeTheme, names).Width(220)
+		ui.NativePopUpButton(setting(p, &w.codeTheme), names).Style(style.Width(220))
 	}).Description("The colors of code, light or dark as Peek’s appearance is.")
-	settingsSection(c)
-	settingsField(c, "Diff Layout", func() {
-		ui.NativePopUpButton(c.Key("layout"), &w.layout, layoutChoices).Width(220)
+	settingsSection()
+	settingsField("Diff Layout", func() {
+		ui.NativePopUpButton(setting(p, &w.layout), layoutChoices).Style(style.Width(220))
 	}).Description("For the first repository opened; View ▸ Show Side by Side (⌃⌘D) switches it.")
-	settingsField(c, "Whitespace", func() {
-		ui.NativeCheckbox(c.Key("ignoreWhitespace"), &s.IgnoreWhitespace, "Ignore whitespace in diffs")
+	settingsField("Whitespace", func() {
+		ui.NativeCheckbox(setting(p, &s.IgnoreWhitespace), "Ignore whitespace in diffs")
 	}).Description("Changes of indentation or spacing alone show no difference; View ▸ Ignore Whitespace switches it. The files’ counts still include them.")
-	settingsSection(c)
-	settingsField(c, "Files", func() {
-		ui.Column(c).Gap(c.Theme().Space(1.5)).Children(func() {
-			ui.NativeCheckbox(c.Key("wrap"), &s.WrapLines, "Wrap lines")
-			ui.NativeCheckbox(c.Key("foldImports"), &s.FoldImports, "Fold imports")
+	settingsSection()
+	settingsField("Files", func() {
+		ui.Column().Style(style.Gap(sp(1.5))).Children(func() {
+			ui.NativeCheckbox(setting(p, &s.WrapLines), "Wrap lines")
+			ui.NativeCheckbox(setting(p, &s.FoldImports), "Fold imports")
 		})
 	}).Description("Diffs always wrap, so that they never scroll sideways.")
 }
 
-func (p *projects) sourceControlSettings(c *ui.Context) {
+func (p *projects) sourceControlSettings() {
 	w := p.settings
 	s := &w.shown
-	settingsField(c, "Remotes", func() {
-		ui.NativeCheckbox(c.Key("fetch"), &s.AutoFetch, "Fetch and count incoming commits automatically")
+	noFetch := func() bool {
+		w.rev.Get()
+		return !s.AutoFetch
+	}
+	settingsField("Remotes", func() {
+		ui.NativeCheckbox(setting(p, &s.AutoFetch), "Fetch and count incoming commits automatically")
 	}).Description("On the toolbar, the Dock icon and the menu bar. Peek never merges by itself.")
-	settingsField(c, "Fetch", func() {
-		ui.NativePopUpButton(c.Key("fetchEvery"), &w.fetch, fetchLabels()).Width(220).Disabled(!s.AutoFetch)
+	settingsField("Fetch", func() {
+		ui.NativePopUpButton(setting(p, &w.fetch), fetchLabels()).Style(style.Width(220)).Disabled(noFetch)
 	}).Description("Repositories without a window are fetched every 15 minutes.")
-	settingsField(c, "Networks", func() {
-		ui.NativeCheckbox(c.Key("metered"), &s.FetchMetered, "Fetch on metered connections").Disabled(!s.AutoFetch)
+	settingsField("Networks", func() {
+		ui.NativeCheckbox(setting(p, &s.FetchMetered), "Fetch on metered connections").Disabled(noFetch)
 	}).Description("Such as a phone’s hotspot, or a network in Low Data Mode.")
 }
 
@@ -597,23 +631,23 @@ func fetchLabels() []string {
 	return labels
 }
 
-func (p *projects) intelligenceSettings(c *ui.Context) {
+func (p *projects) intelligenceSettings() {
 	w := p.settings
 	s := &w.shown
-	t := c.Theme()
-	settingsField(c, "Codex CLI", func() {
+
+	settingsField("Codex CLI", func() {
 		if w.codex == "" {
-			ui.Text(c, "Not found").TextColor(t.TextMuted)
+			ui.Text("Not found").Style(style.TextColor(style.Palette.TextMuted))
 			return
 		}
-		ui.Text(c, w.codex).Selectable()
+		ui.Text(w.codex).Selectable()
 	}).Description("Install Codex and sign in with codex login to ask, review and ship.")
-	settingsSection(c)
-	settingsField(c, "Commit Messages", func() {
-		ui.NativeTextField(c.Key("commitModel"), &s.CommitModel, codex.CommitModel).Width(220)
+	settingsSection()
+	settingsField("Commit Messages", func() {
+		ui.NativeTextField(setting(p, &s.CommitModel)).Placeholder(codex.CommitModel).Style(style.Width(220))
 	}).Description("The model Ship writes commit messages with. Reviews and conversations use your Codex settings.")
-	settingsSection(c)
-	settingsField(c, "Reviews", func() {
-		ui.NativePopUpButton(c.Key("reviews"), &w.reviews, reviewChoices).Width(220)
+	settingsSection()
+	settingsField("Reviews", func() {
+		ui.NativePopUpButton(setting(p, &w.reviews), reviewChoices).Style(style.Width(220))
 	}).Description("P0 is data loss or a security hole, P1 a core feature broken, P2 a less common failure, P3 rare or cosmetic.")
 }

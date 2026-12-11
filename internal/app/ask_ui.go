@@ -1,11 +1,13 @@
 package app
 
 import (
+	"cmp"
 	"peek/internal/review"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -35,8 +37,7 @@ type askState struct {
 	focus    bool
 	open     bool
 	text     string
-	field    ui.Handle
-	button   ui.Handle // the toolbar's button, under which the popover shows
+	button   ui.Element // the toolbar's button, under which the popover shows
 }
 
 // codexResult tells which of Codex's results came last.
@@ -102,23 +103,47 @@ func (a *app) start(s *askState, text string) {
 // templatesButton is the button of the shortcuts to a request, its
 // templates: a capsule of a bolt and its name, as a menu's button, the
 // request of the one chosen going in the field, to send or edit.
-func templatesButton(c *ui.Context, s *askState, text *string) {
-	t := c.Theme()
-	b := ui.ButtonBase(c.Key("shortcuts")).Shrink(0).Height(26).Padding(0, t.Space(2.5)).Radius(13).AlignItems(ui.Center).
-		Gap(t.Space(1)).Label("Shortcuts").Tooltip("Shortcuts: requests to start from").TextColor(t.TextMuted).
-		Background(t.Text.Alpha(0.06))
+func (a *app) templatesButton(s *askState, text *string) {
+	b := ui.ButtonBase().Style(style.NoShrink(true), style.Height(26), style.Padding(0, sp(2.5)), style.Radius(13), style.Align(style.Center), style.Gap(sp(1)), style.TextColor(style.Palette.TextMuted), style.Background(style.Palette.Text.Alpha(0.06))).Label("Shortcuts").Tooltip("Shortcuts: requests to start from")
 	b.Children(func() {
-		shortcutsIcon.show(c, 13)
-		ui.Text(c, "Shortcuts").FontSize(smallSize).SingleLine()
-		chevronIcon.show(c, 9)
+		shortcutsIcon.show(13)
+		ui.Text("Shortcuts").Style(style.FontSize(smallSize), style.SingleLine(true))
+		chevronIcon.show(9)
 	})
 	b.Menu(func(m *ui.Menu) {
 		for i, tp := range askTemplates {
-			if m.Item(tp.name).Checked(s.template == i).Chosen() {
+			m.Item(tp.name).Checked(s.template == i).OnClick(a.do(func() {
 				s.template, *text, s.focus = i, tp.request, true
-			}
+			}))
 		}
 	})
+}
+
+// requestField is a field of a request to Codex, which Return sends and
+// Shift-Return breaks: text is its request, and s what it would start,
+// whose template goes as the request is cleared.
+func (a *app) requestField(s *askState, text *string, send func()) *ui.TextAreaElement {
+	field := ui.TextAreaBase(boundTo(a, text))
+	field.OnTextKey(func(k ui.TextKey) bool {
+		if k.Key != ui.KeyEnter || k.Mods != 0 {
+			return false
+		}
+		send()
+		a.changed()
+		return true
+	})
+	field.OnChange(a.do(func() {
+		if strings.TrimSpace(*text) == "" {
+			s.template = -1
+		}
+	}))
+	a.each(func() {
+		if s.focus {
+			s.focus = false
+			field.Focus()
+		}
+	})
+	return field
 }
 
 // openAsk shows the popover, its field taking the keys.
@@ -139,7 +164,7 @@ func (a *app) sendAsk() {
 		return
 	}
 	s, text := a.ask, a.ask.text
-	a.ask = askState{template: -1, field: a.ask.field, button: a.ask.button}
+	a.ask = askState{template: -1, button: a.ask.button}
 	a.start(&s, text)
 }
 
@@ -194,12 +219,12 @@ func (a *app) send(conv *conversation) {
 // codexTool is the toolbar's button of Codex: the request under way,
 // which it stops, or the button opening the popover, titled with the
 // verdict of the review where it came last.
-func (a *app) codexTool(c *ui.Context) toolButton {
+func (a *app) codexTool() toolButton {
 	if a.review.running {
-		return a.review.activity(c, "Reviewing…", "Codex is reviewing the changes", "Stop Review")
+		return a.review.activity(a.now(), "Reviewing…", "Codex is reviewing the changes", "Stop Review")
 	}
 	if a.answer.running {
-		return a.answer.activity(c, "Thinking…", "Codex is answering", "Stop Codex")
+		return a.answer.activity(a.now(), "Thinking…", "Codex is answering", "Stop Codex")
 	}
 	b := toolButton{tooltip: "New conversation with Codex", click: func() {
 		if a.ask.open {
@@ -221,82 +246,47 @@ func (a *app) codexTool(c *ui.Context) toolButton {
 
 // codexButton is the toolbar's button of Codex in the view, where
 // AppKit's toolbar does not show.
-func (a *app) codexButton(c *ui.Context) {
-	b := a.codexTool(c)
-	if b.busy {
-		drawTool(c, "codex", b)
-		return
-	}
-	label := b.label
-	if label == "" {
-		label = "Ask Codex"
-	}
-	ui.Button(c.Key("codex"), label).Shrink(0).Label("Ask Codex").Tooltip(b.tooltip).Bind(&a.ask.button).OnClick(b.click)
+func (a *app) codexButton() {
+	a.when(a.codexRunning, func() { a.drawTool(a.codexTool) }, func() {
+		a.ask.button = ui.Button(on(a, func() string { return cmp.Or(a.codexTool().label, "Ask Codex") })).Style(style.NoShrink(true)).Label("Ask Codex").
+			Tooltip(on(a, func() string { return a.codexTool().tooltip })).OnClick(a.do(func() { a.codexTool().click() }))
+		if !a.native() {
+			ui.Popover(a.ask.button, boundTo(a, &a.ask.open), func(ui.Element) { a.askPanel() })
+		}
+	})
 }
 
 // askWidth is the width of the popover's content.
 const askWidth = 400
 
-// askPopover shows the popover under the toolbar's button: in an
+// askPopover shows the popover under the toolbar's button in an
 // NSPopover, where there are windows, as the branch switcher.
-func (a *app) askPopover(c *ui.Context) {
-	if a.codexRunning() {
-		a.ask.open = false
+func (a *app) askPopover() {
+	if !a.native() {
+		return // in a popover of the view's (codexButton)
 	}
-	var anchor mygo.Rectangle
-	switch {
-	case a.nativeBar:
-		r, ok := a.win.ToolbarItemBounds("codex")
-		if !ok && a.askPopoverWin.win == nil {
-			a.ask.open = false // nowhere to show it from
-			return
+	a.popover(&a.askPopoverWin, boundTo(a, &a.ask.open), func() mygo.Rectangle {
+		if a.nativeBar {
+			r, _ := a.win.ToolbarItemBounds("codex")
+			return r
 		}
-		anchor = r
-	case a.native():
-		e := c.Resolve(a.ask.button)
-		if !e.Valid() {
-			return
-		}
-		b := e.Bounds()
-		anchor = mygo.Rectangle{X: int(b.X), Y: int(b.Y), Width: int(b.W), Height: int(b.H)}
-	default:
-		e := c.Resolve(a.ask.button)
-		if !e.Valid() {
-			return
-		}
-		ui.Popover(c.Key("ask"), e, &a.ask.open, func() { a.askPanel(c) })
-		return
-	}
-	a.popover(&a.askPopoverWin, &a.ask.open, anchor, askWidth+2*popoverPadding, func(c *ui.Context) { a.askPanel(c) })
+		b := a.ask.button.Bounds()
+		return mygo.Rectangle{X: int(b.X), Y: int(b.Y), Width: int(b.W), Height: int(b.H)}
+	}, askWidth+2*popoverPadding, a.askPanel)
 }
 
 // askPanel is the popover's content, as Xcode's: the request, which
 // Return sends and Shift-Return breaks, and under it the templates, what
 // it is of, and Send, which starts the conversation and shows it.
-func (a *app) askPanel(c *ui.Context) {
-	t := c.Theme()
+func (a *app) askPanel() {
 	s := &a.ask
-	ui.Column(c).Width(askWidth).Gap(t.Space(2)).Padding(t.Space(1)).Children(func() {
-		field := ui.TextAreaBase(c.Key("ask-request"), &s.text).Bind(&s.field).FillWidth().MinHeight(64).MaxHeight(200).
-			FontSize(fontSize + 2).Placeholder("New conversation with Codex").Label("Request")
-		field.OnTextKey(func(k ui.TextKey) bool {
-			if k.Key != ui.KeyEnter || k.Mods != 0 {
-				return false // Shift-Return breaks the line
-			}
-			a.sendAsk()
-			return true
-		})
-		if field.Changed() && strings.TrimSpace(s.text) == "" {
-			s.template = -1
-		}
-		if s.focus {
-			s.focus = false
-			s.field.Focus(c)
-		}
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(t.Space(2)).Children(func() {
-			templatesButton(c, s, &s.text)
-			ui.Text(c, scopeDetail(s, a)).FontSize(smallSize).TextColor(t.TextMuted).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-			sendButton(c, "ask-send", "Send", a.canStart(s, s.text), a.sendAsk)
+	ui.Column().Style(style.Width(askWidth), style.Gap(sp(2)), style.Padding(sp(1))).Children(func() {
+		a.requestField(s, &s.text, a.sendAsk).Placeholder("New conversation with Codex").
+			Style(style.Width(style.Fill), style.MinHeight(64), style.MaxHeight(200), style.FontSize(fontSize+2)).Label("Request").AutoFocus()
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(sp(2))).Children(func() {
+			a.templatesButton(s, &s.text)
+			ui.Text(on(a, func() string { return scopeDetail(s, a) })).Style(style.FontSize(smallSize), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+			sendButton("Send", on(a, func() bool { return a.canStart(s, s.text) }), a.do(a.sendAsk))
 		})
 	})
 }

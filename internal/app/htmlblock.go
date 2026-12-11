@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/net/html"
 )
@@ -86,46 +87,51 @@ func firstSrc(srcset string) string {
 
 // htmlBlock shows the pictures of an HTML block of Markdown, which load
 // asks for those not loaded yet, or else its HTML, as the views show it.
-func (a *app) htmlBlock(c *ui.Context, md *mdPreview, block string, load func(url string)) {
-	t := c.Theme()
-	images, centered := htmlImages(block, t.Dark)
-	if len(images) == 0 {
-		ui.Text(c, block).Font(monoFamily).FontSize(codeSize).TextColor(t.TextMuted)
+func (a *app) htmlBlock(md *mdPreview, block string, load func(url string)) {
+	c := ui.Current()
+	ui.DynamicOn(func() bool { return c.Theme().Dark }, func(dark bool) {
+		images, centered := htmlImages(block, dark)
+		if len(images) == 0 {
+			ui.Text(block).Style(style.Font(monoFamily), style.FontSize(codeSize), style.TextColor(style.Palette.TextMuted))
+			return
+		}
+		row := ui.Row().Style(style.Wrap(true), style.Gap(sp(2)), style.AlignSelf(style.Stretch))
+		if centered {
+			row.Style(style.Justify(style.Center))
+		}
+		row.Children(func() {
+			for _, im := range images {
+				if _, ok := md.pictures[im.src]; !ok {
+					md.pictures[im.src] = nil // loading
+					load(im.src)
+				}
+				part(a, func() ui.ImageSource { return md.pictures[im.src] }, im.show)
+			}
+		})
+	})
+}
+
+// show shows the picture, or what it is of until it loads.
+func (im htmlImage) show(src ui.ImageSource) {
+	if src == nil {
+		if im.alt != "" {
+			ui.Text(im.alt).Style(style.FontSize(smallSize), style.TextColor(style.Palette.TextMuted), style.Padding(sp(2), sp(3)), style.Radius(5), style.Background(style.Palette.Text.Alpha(0.05)))
+		}
 		return
 	}
-	row := ui.Row(c).Wrap().Gap(t.Space(2)).AlignSelf(ui.Stretch)
-	if centered {
-		row.Justify(ui.Center)
+	img := ui.Image(func() ui.ImageSource { return src }).Style(style.Radius(5), style.MaxWidth(style.Percent(100))).Label(im.alt)
+	var w, h float32
+	switch s := src.(type) {
+	case *ui.Bitmap:
+		bw, bh := s.Size()
+		w, h = float32(bw), float32(bh)
+	case *ui.SVG:
+		w, h = s.Size()
 	}
-	row.Children(func() {
-		for _, im := range images {
-			src, ok := md.pictures[im.src]
-			if !ok {
-				md.pictures[im.src] = nil // loading
-				load(im.src)
-			}
-			if src == nil {
-				if im.alt != "" {
-					ui.Text(c, im.alt).FontSize(smallSize).TextColor(t.TextMuted).
-						Padding(t.Space(2), t.Space(3)).Radius(5).Background(t.Text.Alpha(0.05))
-				}
-				continue
-			}
-			img := ui.Image(c, src).Radius(5).MaxWidthPercent(100).Label(im.alt)
-			var w, h float32
-			switch s := src.(type) {
-			case *ui.Bitmap:
-				bw, bh := s.Size()
-				w, h = float32(bw), float32(bh)
-			case *ui.SVG:
-				w, h = s.Size()
-			}
-			if w > 0 && h > 0 {
-				img.AspectRatio(w / h)
-			}
-			if im.width > 0 {
-				img.Width(im.width)
-			}
-		}
-	})
+	if w > 0 && h > 0 {
+		img.Style(style.AspectRatio(w / h))
+	}
+	if im.width > 0 {
+		img.Style(style.Width(im.width))
+	}
 }

@@ -13,28 +13,39 @@ type pushState struct {
 	running bool
 	status  string
 	cancel  context.CancelFunc
-	until   time.Time // when the success label returns to Ship
 }
 
-func (a *app) pushButton(c *ui.Context) { drawTool(c, "push", a.pushTool(c)) }
+func (a *app) pushButton() { a.drawTool(a.pushTool) }
+
+// shippedFor is how long the button tells that the push went through.
+const shippedFor = 3 * time.Second
+
+// followShipped returns the button to Ship a while after a push.
+func (a *app) followShipped() {
+	c := ui.Current()
+	ui.Watch(on(a, func() string {
+		if a.push.running {
+			return ""
+		}
+		return a.push.status
+	}), func(shipped, _ string) {
+		if shipped == "" {
+			return
+		}
+		ui.OnCleanup(c.After(shippedFor, a.do(func() {
+			if !a.push.running {
+				a.push.status = ""
+			}
+		})))
+	})
+}
 
 // pushTool is the Ship button as the push's state has it: Shipping… for
 // as long as it runs, its stage in the tooltip, for the button to keep
 // its width as the stages, most of them a moment's, pass.
-func (a *app) pushTool(c *ui.Context) toolButton {
+func (a *app) pushTool() toolButton {
 	if a.push.running {
 		return toolButton{label: "Shipping…", tooltip: a.push.status, busy: true, stop: "Stop Shipping", cancel: func() { a.push.cancel() }}
-	}
-	if a.push.status != "" {
-		if a.push.until.IsZero() {
-			a.push.until = c.Now().Add(3 * time.Second)
-		}
-		if c.Now().Before(a.push.until) {
-			c.After(a.push.until.Sub(c.Now()))
-		} else {
-			a.push.status = ""
-			a.push.until = time.Time{}
-		}
 	}
 	label, tooltip := "Ship", "Commit all changes with Codex and push"
 	if a.push.status != "" {
@@ -59,10 +70,10 @@ func (a *app) startPush() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	a.push = pushState{running: true, status: "Preparing to ship…", cancel: cancel}
-	repo, win, inline, model := a.repo, a.win, a.inline, a.prefs().CommitModel
+	repo, inline, model := a.repo, a.inline, a.prefs().CommitModel
 	progress := func(status string) {
 		if !inline {
-			win.Update(func() { a.push.status = status })
+			a.update(func() { a.push.status = status })
 		}
 	}
 	a.background(func() func() {

@@ -38,12 +38,14 @@ func TestPushUI(t *testing.T) {
 	}
 	_ = tt.Click("Ship")
 	a.startPush()
+	a.changed()
 	tt.Frame()
 	if a.push.status != "" {
 		t.Fatal("Ship ran with nothing to push")
 	}
 	cancelled := false
 	a.push = pushState{running: true, status: "Generating commit message with Codex…", cancel: func() { cancelled = true }}
+	a.changed()
 	tt.Frame()
 	if !tt.HasText("Shipping…") || tt.HasText("Generating…") {
 		t.Fatal("no activity", tt.Texts())
@@ -64,6 +66,7 @@ func TestPushUI(t *testing.T) {
 	}
 	a.push = pushState{}
 	a.showAlert("Couldn’t Ship", "Test failure")
+	a.changed()
 	tt.Frame()
 	if !tt.HasText("Couldn’t Ship") || !tt.HasText("Test failure") {
 		t.Fatal("no alert", tt.Texts())
@@ -89,7 +92,7 @@ func TestPushButtonLayouts(t *testing.T) {
 	a.commits = []git.Commit{{Subject: "Uncommitted Changes"}}
 	a.loadedRow, a.commitRow = 0, 0
 	for _, width := range []int{640, 1200} {
-		tt := ui.NewTester(a.view, width, 800)
+		tt := ui.NewTester(a.view, float32(width), 800)
 		tt.SetTitleBar(ui.TitleBar{Height: titleBarHeight, Left: 68})
 		settle(tt)
 		tt.Frame() // the toolbar laid out for the width of its controls
@@ -107,6 +110,7 @@ func TestPushButtonLayouts(t *testing.T) {
 			{},
 		} {
 			a.push = state
+			a.changed()
 			tt.Frame()
 			tt.Frame()
 			// At the narrowest, the mode gives way to the controls at the end.

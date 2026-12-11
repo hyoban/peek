@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -81,10 +82,12 @@ func TestFilesMode(t *testing.T) {
 		t.Error("the history does not show in changes mode")
 	}
 	a.setMode(modeFiles)
+	a.changed()
 	tt.Frame()
 
 	// The commit before the changes has old.txt and the first main.go.
 	a.commitRow = 1
+	a.changed()
 	tt.Frame()
 	if !a.allTree.has("old.txt") {
 		t.Errorf("commit files %v, want old.txt", a.allTree.dirs)
@@ -132,7 +135,7 @@ func TestStackedDiffs(t *testing.T) {
 	}
 
 	// The user scrolls the diffs: the tree follows the file at the top.
-	a.diffList.ScrollTo(headerRow(10), ui.Start)
+	a.diffList.ScrollTo(headerRow(10), style.Start)
 	settle(tt)
 	want := a.diffs[10].change.Path
 	if a.file != want || a.changeTree.chosen() != want {
@@ -144,17 +147,17 @@ func TestStackedDiffs(t *testing.T) {
 // outline views keep choosing and opening apart.
 func TestClickFolderChoosesIt(t *testing.T) {
 	a, tt := testApp(t, testutil.Repo(t), func(a *app) { a.mode = modeFiles })
-	a.allTree.state.Open.Clear() // as a commit's files first show
+	a.allTree.open.Clear() // as a commit's files first show
 	tt.Frame()
-	if n := a.allTree.state.Rows(); n != 2 {
+	if n := len(a.allTree.rows()); n != 2 {
 		t.Fatalf("%d rows with docs closed, want docs and main.go", n)
 	}
 	if err := tt.Click("docs"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.allTree.state.Open.Has("docs") || a.allTree.chosen() != "docs" || a.allTree.state.Rows() != 2 {
-		t.Errorf("after a click on docs: open %v, chosen %q", a.allTree.state.Open.Has("docs"), a.allTree.chosen())
+	if a.allTree.open.Has("docs") || a.allTree.chosen() != "docs" || len(a.allTree.rows()) != 2 {
+		t.Errorf("after a click on docs: open %v, chosen %q", a.allTree.open.Has("docs"), a.allTree.chosen())
 	}
 	if err := tt.Click("main.go"); err != nil {
 		t.Fatal(err)
@@ -172,22 +175,23 @@ func TestArrowOpensWithoutChoosing(t *testing.T) {
 	if err := tt.Click("main.go"); err != nil { // the choice elsewhere
 		t.Fatal(err)
 	}
-	a.allTree.state.Open.Clear()
+	a.allTree.open.Clear()
+	a.changed()
 	tt.Frame()
 	label, ok := tt.Find("docs")
 	if !ok {
 		t.Fatal("no docs row")
 	}
-	arrowX := label.X - 6 - 16 - 8 // past the gap, the icon, to the arrow's middle
-	tt.ClickAt(arrowX, label.Y+label.H/2)
+	arrowX := label.X + 15 // the arrow's middle, at the row's start
+	tt.ClickAt(ui.Point{X: arrowX, Y: label.Y + label.H/2})
 	tt.Frame()
-	if !a.allTree.state.Open.Has("docs") || a.allTree.chosen() != "main.go" {
-		t.Errorf("after a click on docs' arrow: open %v, chosen %q", a.allTree.state.Open.Has("docs"), a.allTree.chosen())
+	if !a.allTree.open.Has("docs") || a.allTree.chosen() != "main.go" {
+		t.Errorf("after a click on docs' arrow: open %v, chosen %q", a.allTree.open.Has("docs"), a.allTree.chosen())
 	}
-	tt.ClickAt(arrowX, label.Y+label.H/2)
+	tt.ClickAt(ui.Point{X: arrowX, Y: label.Y + label.H/2})
 	tt.Frame()
-	if a.allTree.state.Open.Has("docs") || a.allTree.chosen() != "main.go" {
-		t.Errorf("after a second click on the arrow: open %v, chosen %q", a.allTree.state.Open.Has("docs"), a.allTree.chosen())
+	if a.allTree.open.Has("docs") || a.allTree.chosen() != "main.go" {
+		t.Errorf("after a second click on the arrow: open %v, chosen %q", a.allTree.open.Has("docs"), a.allTree.chosen())
 	}
 	if a.openFile != "main.go" {
 		t.Errorf("opening a folder closed the file shown, %q", a.openFile)
@@ -225,8 +229,8 @@ func TestReadDiffs(t *testing.T) {
 	if got := read(); fmt.Sprint(got) != "[false true true]" {
 		t.Fatalf("read %v, want the docs read", got)
 	}
-	if open := a.changeTree.state.Open; !open.Has(groupPrefix+"Code") || open.Has(groupPrefix+"Docs") {
-		t.Errorf("open %v, want Code open and Docs closed", slices.Collect(open.All()))
+	if open := a.changeTree.open; !open.Has(groupPrefix+"Code") || open.Has(groupPrefix+"Docs") {
+		t.Errorf("open %v, want Code open and Docs closed", open.PeekKeys())
 	}
 	if !tt.HasText("Viewed") {
 		t.Errorf("no Viewed box, texts %q", tt.Texts())
@@ -255,7 +259,7 @@ func TestReadDiffs(t *testing.T) {
 	if !ok {
 		t.Fatal("no Viewed box")
 	}
-	tt.ClickAt(box.X+box.W/2, name.Y+name.H/2)
+	tt.ClickAt(ui.Point{X: box.X + box.W/2, Y: name.Y + name.H/2})
 	settle(tt)
 	if docs.read || docs.flipped {
 		t.Errorf("after its Viewed box new.md read %v, flipped %v; want neither", docs.read, docs.flipped)
@@ -277,12 +281,13 @@ func TestReadDiffs(t *testing.T) {
 	// and choosing it in the tree shows it again.
 	code := a.diffs[0]
 	a.scrollToFile("main.go")
+	a.changed()
 	settle(tt)
 	box, ok = tt.Find("Viewed") // main.go's, at the top
 	if !ok {
 		t.Fatal("no Viewed box")
 	}
-	tt.ClickAt(box.X-120, box.Y+box.H/2)
+	tt.ClickAt(ui.Point{X: box.X - 120, Y: box.Y + box.H/2})
 	settle(tt)
 	if code.read || !code.folded() {
 		t.Errorf("after a click on its bar main.go read %v, folded %v; want folded and not read", code.read, code.folded())
@@ -297,11 +302,13 @@ func TestReadDiffs(t *testing.T) {
 	a.setRead(a.diffs[0], true)
 	a.setRead(a.diffs[2], false)
 	a.commitRow = 1
+	a.changed()
 	settle(tt)
 	if len(a.diffs) == 0 || a.diffs[0].read {
 		t.Errorf("the first commit's main.go read %v", read())
 	}
 	a.commitRow = 0
+	a.changed()
 	settle(tt)
 	if got := read(); fmt.Sprint(got) != "[true true false]" {
 		t.Errorf("read %v after coming back, want the marks kept", got)
@@ -343,7 +350,8 @@ func TestReadByGroup(t *testing.T) {
 	}
 
 	// A folder marks its files only.
-	a.changeTree.state.Open.Add(groupPrefix + "Docs")
+	a.changeTree.open.Add(groupPrefix + "Docs")
+	a.changed()
 	settle(tt)
 	if err := tt.RightClick("docs"); err != nil {
 		t.Fatal(err)
@@ -385,11 +393,13 @@ func TestFilesKeptWhileCommitLoads(t *testing.T) {
 	a.inline, a.mode = true, modeFiles
 	a.loadCommits()
 	blank := false
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.view(c)
-		if a.openFile != "" && (a.allTree.dirs == nil || a.code == nil) {
-			blank = true
-		}
+	tt := ui.NewTester(func() {
+		a.view()
+		a.each(func() {
+			if a.openFile != "" && (a.allTree.dirs == nil || a.code == nil) {
+				blank = true
+			}
+		})
 	}, 1200, 800)
 	settle(tt)
 	if a.openFile == "" || a.code == nil {
@@ -397,6 +407,7 @@ func TestFilesKeptWhileCommitLoads(t *testing.T) {
 	}
 	blank = false
 	a.commitRow = 1
+	a.changed()
 	settle(tt)
 	if blank {
 		t.Error("the files or the text went blank while the commit loaded")
@@ -427,19 +438,23 @@ func TestFilesTreeKeptAcrossCommits(t *testing.T) {
 	a.inline, a.mode = true, modeFiles
 	a.loadCommits()
 	var bad []string
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.view(c)
-		if a.filesFor >= 0 && a.allTree.dirs != nil && (!a.allTree.state.Open.Has("a") || a.allTree.chosen() != "b/two.go") {
-			bad = append(bad, fmt.Sprintf("row %d chose %q, a open %v", a.commitRow, a.allTree.chosen(), a.allTree.state.Open.Has("a")))
-		}
+	tt := ui.NewTester(func() {
+		a.view()
+		a.each(func() {
+			if a.filesFor >= 0 && a.allTree.dirs != nil && (!a.allTree.open.Has("a") || a.allTree.chosen() != "b/two.go") {
+				bad = append(bad, fmt.Sprintf("row %d chose %q, a open %v", a.commitRow, a.allTree.chosen(), a.allTree.open.Has("a")))
+			}
+		})
 	}, 1200, 800)
 	settle(tt)
-	a.allTree.state.Open.Add("a")
+	a.allTree.open.Add("a")
 	a.openInFiles(a.commits[a.loadedRow].Hash, "b/two.go")
+	a.changed()
 	settle(tt)
 	bad = nil
 	for row := 1; row <= 2; row++ { // Add three, then Add packages
 		a.commitRow = row
+		a.changed()
 		settle(tt)
 	}
 	if len(bad) > 0 {
@@ -660,27 +675,27 @@ func TestSplitRefs(t *testing.T) {
 func TestFilterFiles(t *testing.T) {
 	a, tt := testApp(t, testutil.Repo(t), func(a *app) { a.mode = modeFiles })
 	tree := &a.allTree
-	tree.state.Open.Clear()
+	tree.open.Clear()
 	tt.Frame()
 	if err := tt.Click("main.go"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	_, all := tree.filterCount()
-	tree.filter = "NEW"
+	tree.filter.Set("NEW")
 	settle(tt)
-	if !tree.state.Open.Has("docs") || tree.state.Rows() != 2 || tree.state.Item(1) != "docs/new.md" {
-		t.Fatalf("rows %d, open docs %v", tree.state.Rows(), tree.state.Open.Has("docs"))
+	if !tree.open.Has("docs") || len(tree.rows()) != 2 || tree.rows()[1] != "docs/new.md" {
+		t.Fatalf("rows %d, open docs %v", len(tree.rows()), tree.open.Has("docs"))
 	}
 	if !tt.HasText(fmt.Sprintf("1 of %d files", all)) || a.openFile != "main.go" {
 		t.Fatalf("open %q, texts %q", a.openFile, tt.Texts())
 	}
-	tree.filter = ""
+	tree.filter.Set("")
 	settle(tt)
-	if tree.state.Open.Has("docs") || tree.chosen() != "main.go" {
-		t.Fatalf("after clearing: docs open %v, chosen %q", tree.state.Open.Has("docs"), tree.chosen())
+	if tree.open.Has("docs") || tree.chosen() != "main.go" {
+		t.Fatalf("after clearing: docs open %v, chosen %q", tree.open.Has("docs"), tree.chosen())
 	}
-	tree.filter = "nothing like it"
+	tree.filter.Set("nothing like it")
 	settle(tt)
 	if !tt.HasText("No Results") || !tt.HasText("Filter Files") {
 		t.Fatal(tt.Texts())
@@ -688,15 +703,16 @@ func TestFilterFiles(t *testing.T) {
 
 	// Filter Files puts the keys in the field, and Down moves them to the
 	// tree's first file.
-	tree.filter = ""
+	tree.filter.Set("")
 	settle(tt)
 	a.filterFiles()
+	a.changed()
 	tt.Frame()
 	tt.Frame()
 	tt.Type("new")
 	settle(tt)
-	if tree.filter != "new" {
-		t.Fatalf("typed into the filter: %q", tree.filter)
+	if tree.filter.Peek() != "new" {
+		t.Fatalf("typed into the filter: %q", tree.filter.Peek())
 	}
 	tt.Key(0, ui.KeyDown)
 	settle(tt)

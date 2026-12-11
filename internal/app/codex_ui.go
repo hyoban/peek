@@ -28,19 +28,39 @@ func (k *codexTask) stop() {
 func (k *codexTask) finish() { k.running, k.cancel = false, nil }
 
 // activity is the button of the toolbar of the task under way: its stage
-// and how long it has taken so far, which the next second shows anew,
+// and how long it has taken so far (followSeconds),
 // else text and tooltip, and stop, which stops it.
-func (k *codexTask) activity(c *ui.Context, text, tooltip, stop string) toolButton {
+func (k *codexTask) activity(now time.Time, text, tooltip, stop string) toolButton {
 	b := toolButton{label: text, tooltip: tooltip, busy: true, stop: stop, cancel: k.stop}
 	if k.phase != "" {
 		if k.started.IsZero() {
-			k.started = c.Now()
+			k.started = now
 		}
 		b.label, b.tooltip = k.phase, k.detail
-		b.elapsed = c.Now().Sub(k.started).Truncate(time.Second).String()
-		c.After(time.Second)
+		b.elapsed = now.Sub(k.started).Truncate(time.Second).String()
 	}
 	return b
+}
+
+// followSeconds shows the time Codex's work has taken anew each second
+// while it works.
+func (a *app) followSeconds() {
+	c := ui.Current()
+	ui.Watch(on(a, a.codexRunning), func(running, _ bool) {
+		if !running {
+			return
+		}
+		var cancel func()
+		var tick func()
+		tick = func() {
+			cancel = c.After(time.Second, func() {
+				a.changed()
+				tick()
+			})
+		}
+		tick()
+		ui.OnCleanup(func() { cancel() })
+	})
 }
 
 // keepRunning keeps macOS from napping the app while Codex works for it,
@@ -58,12 +78,12 @@ func (a *app) keepRunning(reason string) (release func()) {
 // codexProgress reports the task's stages from off the UI thread, while
 // it runs and current tells that it is still the one they are of.
 func (a *app) codexProgress(ctx context.Context, k *codexTask, current func() bool) func(phase, detail string) {
-	win, inline := a.win, a.inline
+	inline := a.inline
 	return func(phase, detail string) {
 		if inline {
 			return
 		}
-		win.Update(func() {
+		a.update(func() {
 			if ctx.Err() == nil && k.running && current() {
 				k.phase, k.detail = phase, detail
 			}
@@ -75,12 +95,12 @@ func (a *app) codexProgress(ctx context.Context, k *codexTask, current func() bo
 // the UI thread, while the task runs and current tells that it is still
 // the one it is of.
 func (a *app) codexDelta(ctx context.Context, k *codexTask, current func() bool, tn *turn) func(string) {
-	win, inline := a.win, a.inline
+	inline := a.inline
 	return func(delta string) {
 		if inline {
 			return
 		}
-		win.Update(func() {
+		a.update(func() {
 			if ctx.Err() == nil && k.running && current() {
 				tn.partial += delta
 			}

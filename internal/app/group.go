@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -160,85 +161,110 @@ func (a *app) takeLayout(from *app) {
 	a.setMode(from.mode)
 }
 
+// syncMembers starts loading what the sidebar lists of the repositories
+// shown together with this one: their files in the mode shown, filtered as
+// the filter field asks. One whose file the user chose shows next.
+func (a *app) syncMembers() {
+	for _, m := range a.together() {
+		if m == a {
+			continue
+		}
+		m.setMode(a.mode)
+		m.loadChosen()
+		tree, query := m.sidebarTree(), a.sidebarTree().filter.Peek()
+		if tree.filter.Peek() != query {
+			tree.filter.Set(query)
+		}
+		tree.applyFilter()
+		if m.choseInSidebar() {
+			a.projects.next = m
+		}
+	}
+}
+
 // memberTrees lists in the sidebar the files of each repository of the
 // group under its name, in the mode shown, filtered as the filter field
 // asks: each repository's part as tall as the others'. A file chosen in
 // another repository's shows that repository.
-func (a *app) memberTrees(c *ui.Context, members []*app, key, label string) {
-	t := c.Theme()
-	filter := a.sidebarTree().filter
-	for _, m := range members {
+func (a *app) memberTrees(label string) {
+	ui.For(on(a, a.together), func(m *app) *app { return m }, func(m *app) {
 		tree := m.sidebarTree()
+		folded := on(a, func() bool { return a.projects.isFolded(m.repo) })
+		var pick func()
 		if m != a {
-			m.setMode(a.mode)
-			m.loadChosen(c)
-			tree.filter = filter
-			tree.applyFilter()
+			pick = func() {
+				a.projects.next = m
+				a.changed()
+			}
+			ui.Watch(tree.sel.Get, func(p, was string) {
+				if p != was {
+					a.changed()
+				}
+			})
 		}
-		folded := a.projects.isFolded(m.repo)
-		member := ui.Column(c.Key("member:" + m.repo)).MinHeight(0).FillWidth()
-		if folded {
-			member.Shrink(0)
-		} else {
-			member.Grow(1).Basis(0)
-		}
-		member.Children(func() {
-			heading := ui.Row(c).Shrink(0).FillWidth().AlignItems(ui.Center).Gap(t.Space(2)).
-				Padding(t.Space(2), t.Space(4), t.Space(1), t.Space(4)).Tooltip(m.repo)
+		ui.Column().Style(s.MinHeight(0), s.Width(s.Fill), s.Dynamic(func() s.Attr {
+			if folded() {
+				return s.NoShrink(true)
+			}
+			return s.Of(s.Grow(1), s.Basis(0))
+		})).Children(func() {
+			heading := ui.Row().Style(s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Gap(sp(2)), s.Padding(sp(2), sp(4), sp(1), sp(4))).Tooltip(m.repo)
 			// A click on the name folds the repository's files away, or
 			// shows them again, as the sections of Finder's sidebar.
-			heading.KeepFocus().OnClick(func() { a.projects.fold(m.repo, !folded) })
+			heading.KeepFocus().OnClick(a.do(func() { a.projects.fold(m.repo, !a.projects.isFolded(m.repo)) }))
 			heading.ContextMenu(func(menu *ui.Menu) {
-				if menu.Item("Discard All Changes…").Icon(menuIcon("arrow.uturn.backward")).Disabled(!m.discardable()).Chosen() {
+				menu.Item("Discard All Changes…").Icon(menuIcon("arrow.uturn.backward")).Disabled(!m.discardable()).OnClick(a.do(func() {
 					m.confirmDiscard(m.diffs)
-				}
+				}))
 				menu.Separator()
-				if menu.Item("Remove from Window").Icon(menuIcon("minus.circle")).Chosen() {
+				menu.Item("Remove from Window").Icon(menuIcon("minus.circle")).OnClick(a.do(func() {
 					a.projects.remove(m.repo)
-				}
+				}))
 			})
 			heading.Children(func() {
-				chevron := chevronIcon.show(c, 10).Shrink(0).TextColor(t.TextMuted)
-				if folded {
-					chevron.Rotate(-90)
-				}
-				color := t.TextMuted
+				chevronIcon.show(10).Style(s.NoShrink(true), s.TextColor(s.Palette.TextMuted), s.Rotate(func() float32 { return foldAngle(folded()) }))
+				color := s.Palette.TextMuted
 				if m == a {
-					color = t.Text // the repository shown
+					color = s.Palette.Text // the repository shown
 				}
-				ui.Text(c, a.projects.label(m.repo)).FontSize(smallSize).FontWeight(700).TextColor(color).
-					SingleLine().Ellipsis("…").TruncateMiddle().Grow(1).MinWidth(0)
-				if m.mode == modeChanges && len(m.diffs) > 0 {
-					added, deleted := sumLines(m.diffs)
-					lineCounts(c, added, deleted, false)
+				ui.Text(on(a, func() string { return a.projects.label(m.repo) })).Style(s.FontSize(smallSize), s.FontWeight(700), s.TextColor(color), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0)).TruncateMiddle()
+				a.when(func() bool { return m.mode == modeChanges && len(m.diffs) > 0 }, func() {
+					a.lineCounts(func() (int, int) { return sumLines(m.diffs) })
+				})
+			})
+			type body struct {
+				folded bool
+				note   string
+			}
+			part(a, func() body {
+				b := body{folded: folded(), note: m.err}
+				if b.note == "" && m.mode == modeChanges && tree.dirs != nil && len(tree.dirs[""]) == 0 && tree.keep == nil {
+					b.note = "No Changes"
+				}
+				return b
+			}, func(b body) {
+				switch {
+				case b.folded:
+				case b.note != "":
+					emptyNote(b.note)
+				default:
+					m.treeBody(tree, label, pick)
 				}
 			})
-			if folded {
-				return
-			}
-			if m.err != "" {
-				emptyNote(c, m.err)
-				return
-			}
-			if m.mode == modeChanges && tree.dirs != nil && len(tree.dirs[""]) == 0 && tree.keep == nil {
-				emptyNote(c, "No Changes")
-				return
-			}
-			var pick func()
-			if m != a {
-				services := c.Services()
-				pick = func() {
-					a.projects.next = m
-					services.Invalidate()
-				}
-			}
-			m.treeBody(c, tree, key, label, pick)
 		})
-		if m != a && m.choseInSidebar() {
-			a.projects.next = m
-			c.Services().Invalidate()
-		}
+	})
+}
+
+// showNext shows the project of the group the user chose a file of in the
+// sidebar, which keeps the keys.
+func (p *projects) showNext() {
+	next := p.next
+	if next == nil {
+		return
 	}
+	p.next = nil
+	next.sidebarTree().toList = true
+	p.open(next.repo)
 }
 
 // isFolded reports whether the sidebar hides the repository's files under

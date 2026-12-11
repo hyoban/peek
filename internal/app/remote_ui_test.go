@@ -17,6 +17,7 @@ func TestPullButton(t *testing.T) {
 	}
 	testutil.RemoteWork(t, remote, "remote.txt")
 	a.fetchRemote()
+	a.changed()
 	tt.Frame()
 	tt.Frame()
 	if a.behind != 1 || !tt.HasText("Pull") {
@@ -45,10 +46,12 @@ func TestPullBlocksOtherOperations(t *testing.T) {
 	a, tt := testApp(t, repo, nil)
 	tt.Frame()
 	a.pull.running = true
+	a.changed()
 	tt.Frame()
 	a.startPush()
 	a.startReview("")
 	a.switchTo(switchTarget{branch: "feature"})
+	a.changed()
 	tt.Frame()
 	if a.push.running || a.push.status != "" || a.review.running || a.switcher.running != "" {
 		t.Fatalf("started during a pull: push %+v, review running %v, switching %q", a.push, a.review.running, a.switcher.running)

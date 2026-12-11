@@ -91,10 +91,11 @@ func TestPerfLarge(t *testing.T) {
 	for _, split := range layouts() {
 		a.split = split
 		a.scrollToFile(a.diffs[0].change.Path)
+		a.changed()
 		settle(tt)
-		frames("large", "scroll-"+layoutName(split), tt, 150, func(int) { tt.Scroll(800, 400, 0, 120) })
-		frames("large", "resize-"+layoutName(split), tt, 30, func(i int) { tt.SetSize(1280+i*4, 860) })
-		tt.SetSize(1280, 860)
+		frames("large", "scroll-"+layoutName(split), tt, 150, func(int) { tt.Scroll(ui.Point{X: 800, Y: 400}, 0, 120) })
+		frames("large", "resize-"+layoutName(split), tt, 30, func(i int) { tt.Resize(float32(1280+i*4), 860) })
+		tt.Resize(1280, 860)
 	}
 }
 
@@ -104,8 +105,9 @@ func TestPerfMany(t *testing.T) {
 	for _, split := range layouts() {
 		a.split = split
 		a.scrollToFile(a.diffs[0].change.Path)
+		a.changed()
 		settle(tt)
-		frames("many", "scroll-"+layoutName(split), tt, 300, func(int) { tt.Scroll(800, 400, 0, 120) })
+		frames("many", "scroll-"+layoutName(split), tt, 300, func(int) { tt.Scroll(ui.Point{X: 800, Y: 400}, 0, 120) })
 	}
 }
 
@@ -129,7 +131,7 @@ func TestPerfMemory(t *testing.T) {
 	a, tt := openPerf(t, "memory", perfRepo(t, "memory"))
 	start := time.Now()
 	for steps := 0; !a.diffList.AtEnd() && steps < 10_000; steps++ {
-		tt.Scroll(800, 400, 0, 700)
+		tt.Scroll(ui.Point{X: 800, Y: 400}, 0, 700)
 		tt.Frame()
 		tt.Frame()
 	}

@@ -11,6 +11,7 @@ import (
 
 	"peek/internal/definition"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -65,11 +66,14 @@ func (a *app) showHover(client hoverClient, req editor.HoverRequest, level int) 
 			if h.Range != nil {
 				start, end = definition.OffsetAt(text, h.Range.Start), definition.OffsetAt(text, h.Range.End)
 			}
-			opts := &markdown.Options{WrapCode: true, OnLink: a.hoverLink}
-			code.ShowHover(start, end, "", func(c *ui.Context) {
-				markdown.View(c, h.Markdown, opts)
+			opts := &markdown.Options{WrapCode: true, OnLink: func(link string) {
+				a.hoverLink(link)
+				a.changed()
+			}}
+			code.ShowHover(start, end, "", func() {
+				markdown.View(h.Markdown, opts)
 				if h.Expandable || level > 0 {
-					verbosityButtons(c, h.Expandable, level > 0, func(step int) { a.showHover(client, req, level+step) })
+					verbosityButtons(h.Expandable, level > 0, func(step int) { a.showHover(client, req, level+step) })
 				}
 			})
 		}
@@ -77,9 +81,8 @@ func (a *app) showHover(client hoverClient, req editor.HoverRequest, level int) 
 }
 
 // verbosityButtons expand the types of a hover a level more, or less.
-func verbosityButtons(c *ui.Context, more, less bool, step func(int)) {
-	t := c.Theme()
-	ui.Row(c.Key("verbosity")).FillWidth().Justify(ui.End).Gap(2).Children(func() {
+func verbosityButtons(more, less bool, step func(int)) {
+	ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(2)).Children(func() {
 		for _, b := range []struct {
 			name    string
 			svg     glyph
@@ -89,10 +92,9 @@ func verbosityButtons(c *ui.Context, more, less bool, step func(int)) {
 			{"Collapse Type", minusIcon, -1, less},
 			{"Expand Type", plusIcon, 1, more},
 		} {
-			button := ui.ButtonBase(c.Key(b.name)).Size(20, 18).Shrink(0).Center().Radius(4).
-				Label(b.name).Tooltip(b.name).TextColor(t.TextMuted).Disabled(!b.enabled)
-			flat(button, t, false)
-			button.Children(func() { b.svg.show(c, 12) }).OnClick(func() { step(b.step) })
+			button := ui.ButtonBase().Style(s.Width(20), s.Height(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.TextColor(s.Palette.TextMuted)).Label(b.name).Tooltip(b.name).Disabled(!b.enabled)
+			flat(button, nil)
+			button.Children(func() { b.svg.show(12) }).OnClick(func() { step(b.step) })
 		}
 	})
 }

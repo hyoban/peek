@@ -40,7 +40,7 @@ func TestAppearanceAsChosen(t *testing.T) {
 		t.Errorf("appearance %q, want dark", s.Appearance)
 	}
 	p := &projects{apps: map[string]*app{}, inline: true}
-	p.settings = &settingsWindow{shown: p.prefs(), appearance: "Light"}
+	p.settings = &settingsWindow{tab: ui.NewSignal(0), rev: ui.NewSignal(0), shown: p.prefs(), appearance: "Light"}
 	p.takeSettings()
 	if got := p.prefs().Appearance; got != "light" {
 		t.Errorf("appearance %q chosen Light, want light", got)
@@ -130,15 +130,15 @@ func TestCodeThemeAsChosen(t *testing.T) {
 //	PEEK_OUT=/tmp/settings go test ./internal/app -run SettingsPanes
 func TestSettingsPanes(t *testing.T) {
 	p := &projects{apps: map[string]*app{}, inline: true}
-	p.settings = &settingsWindow{shown: p.prefs(), launch: launchChoices[0], layout: layoutChoices[0], fetch: minutesLabel(3), codex: "/usr/local/bin/codex"}
+	p.settings = &settingsWindow{tab: ui.NewSignal(0), rev: ui.NewSignal(0), shown: p.prefs(), launch: launchChoices[0], layout: layoutChoices[0], fetch: minutesLabel(3), codex: "/usr/local/bin/codex"}
 	tt := ui.NewTester(p.settingsView, settingsWidth, 420)
 	tt.SetScale(2)
 	tt.SetTitleBar(ui.TitleBar{Height: 28, Left: 68})
 	out := os.Getenv("PEEK_OUT")
 	for i, tab := range settingsTabs {
-		p.settings.tab = i
+		p.settings.tab.Set(i)
 		settle(tt)
-		if p.settings.body == 0 {
+		if len(tt.Texts()) == 0 {
 			t.Errorf("%s laid out no pane", tab.name)
 		}
 		if out == "" {

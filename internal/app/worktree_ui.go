@@ -13,6 +13,7 @@ import (
 
 	"peek/internal/git"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -212,7 +213,6 @@ func (a *app) removeWorktrees(list []git.DoneWorktree, force, alone bool) {
 // a moment, rather than flash for a quick one.
 type worktreeProgress struct {
 	running     bool
-	shown       bool // the sheet is up: it was dismissed where this goes false
 	done, total int
 	current     string
 	since       time.Time
@@ -228,7 +228,7 @@ func (a *app) startWorktreeProgress(total int) *atomic.Bool {
 	stop := &atomic.Bool{}
 	a.worktreeProgress = worktreeProgress{running: true, total: total, since: time.Now(), stop: stop}
 	if !a.inline {
-		time.AfterFunc(worktreeProgressDelay, func() { a.win.Update(func() {}) }) // to show the sheet
+		time.AfterFunc(worktreeProgressDelay, func() { a.update(func() {}) }) // to show the sheet
 	}
 	return stop
 }
@@ -246,54 +246,57 @@ func (a *app) onUI(fn func()) {
 		fn()
 		return
 	}
-	a.win.Update(fn)
+	a.update(fn)
 }
 
 // worktreeProgressSheet shows the progress of removing worktrees over the
 // window: a bar that fills as each is removed, or that moves where there
 // is one, and Stop. Escape stops too.
-func (a *app) worktreeProgressSheet(c *ui.Context) {
+func (a *app) worktreeProgressSheet() {
 	p := &a.worktreeProgress
-	if !p.running || time.Since(p.since) < worktreeProgressDelay && !a.inline {
-		return
-	}
-	if !p.shown {
-		p.shown = true
-	}
-	stopping := p.stop.Load()
-	ui.Modal(c.Key("worktree-progress"), &p.shown, func() {
-		t := c.Theme()
-		ui.Column(c).Width(360).Gap(t.Space(2)).Children(func() {
-			title := "Removing Worktrees"
-			if p.total == 1 {
-				title = "Removing Worktree"
-			}
-			ui.Text(c, title).FontWeight(600)
-			detail := fmt.Sprintf("Removing “%s” — %d of %d", p.current, p.done+1, p.total)
-			value := float64(p.done) / float64(p.total)
-			if p.total == 1 {
-				detail, value = fmt.Sprintf("Removing “%s”", p.current), -1
-			}
-			if stopping {
-				detail = "Stopping after “" + p.current + "”…"
-			}
-			ui.Text(c, detail).FontSize(smallSize).TextColor(t.TextMuted).SingleLine().Ellipsis("…").FillWidth()
-			ui.Progress(c, value).FillWidth().Label("Progress")
-			if p.total > 1 { // one has nothing to stop before
-				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-					if ui.Button(c.Key("worktree-stop"), "Stop").Disabled(stopping).Clicked() {
-						p.stop.Store(true)
-					}
-				})
-			}
-		})
-	})
-	if !p.shown { // dismissed, as Escape does
-		p.shown = true
-		if p.total > 1 {
+	stop := func() {
+		if p.stop != nil && p.total > 1 { // one has nothing to stop before
 			p.stop.Store(true)
 		}
 	}
+	open := bound(a, func() bool {
+		return p.running && (time.Since(p.since) >= worktreeProgressDelay || a.inline)
+	}, func(open bool) {
+		if !open { // dismissed, as Escape does
+			stop()
+		}
+	})
+	ui.Dialog(open, func(ui.Element) {
+		ui.Column().Style(style.Width(360), style.Gap(sp(2))).Children(func() {
+			ui.Text(on(a, func() string {
+				if p.total == 1 {
+					return "Removing Worktree"
+				}
+				return "Removing Worktrees"
+			})).Style(style.FontWeight(600))
+			stopping := on(a, func() bool { return p.stop != nil && p.stop.Load() })
+			ui.Text(on(a, func() string {
+				switch {
+				case stopping():
+					return "Stopping after “" + p.current + "”…"
+				case p.total == 1:
+					return fmt.Sprintf("Removing “%s”", p.current)
+				}
+				return fmt.Sprintf("Removing “%s” — %d of %d", p.current, p.done+1, p.total)
+			})).Style(style.FontSize(smallSize), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.Width(style.Fill))
+			ui.ProgressBar(on(a, func() float64 {
+				if p.total <= 1 {
+					return -1
+				}
+				return float64(p.done) / float64(p.total)
+			})).Style(style.Width(style.Fill)).Label("Progress")
+			a.when(func() bool { return p.total > 1 }, func() {
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+					ui.Button("Stop").Disabled(stopping).OnClick(a.do(stop))
+				})
+			})
+		})
+	})
 }
 
 // remaining is the worktrees by branch less those removed.

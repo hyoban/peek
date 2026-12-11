@@ -94,8 +94,10 @@ func TestDependencyDiagnosticsInFile(t *testing.T) {
 	fake := &fakePackages{found: []definition.Diagnostic{{Range: rangeOf(`"latest"`), Severity: definition.SeverityError, Message: "deprecated"}}}
 	a, tt := testApp(t, manifestRepo(t), func(a *app) { a.packages.client = fake })
 	a.setMode(modeFiles)
+	a.changed()
 	tt.Frame()
 	a.openInFiles(git.Worktree, "package.json")
+	a.changed()
 	tt.Frame()
 	tt.Frame()
 	ds := a.code.Diagnostics()
@@ -124,8 +126,10 @@ func TestGoToInstalledPackage(t *testing.T) {
 	var opened []string
 	a.openURL = func(url string) { opened = append(opened, url) }
 	a.setMode(modeFiles)
+	a.changed()
 	tt.Frame()
 	a.openInFiles(git.Worktree, "package.json")
+	a.changed()
 	tt.Frame()
 	if a.code.OnDefinition == nil {
 		t.Fatal("Command-click does not go to packages")
@@ -155,8 +159,10 @@ func TestOpenUninstalledPackage(t *testing.T) {
 	var opened []string
 	a.openURL = func(url string) { opened = append(opened, url) }
 	a.setMode(modeFiles)
+	a.changed()
 	tt.Frame()
 	a.openInFiles(git.Worktree, "package.json")
+	a.changed()
 	tt.Frame()
 	a.code.OnDefinition(strings.Index(manifestAfter, "right"))
 	if len(opened) != 1 || opened[0] != fake.links[0].Target {
@@ -173,13 +179,16 @@ func TestPackageHover(t *testing.T) {
 	a, tt := testApp(t, manifestRepo(t), func(a *app) { a.packages.client = fake })
 	t.Cleanup(a.close)
 	a.setMode(modeFiles)
+	a.changed()
 	tt.Frame()
 	a.openInFiles(git.Worktree, "package.json")
+	a.changed()
 	tt.Frame()
 	if a.code.OnHover == nil {
 		t.Fatal("package.json offers no hovers")
 	}
 	a.code.OnHover(editor.HoverRequest{Offset: strings.Index(manifestAfter, "right") + 1, Version: a.code.Buffer.Version()})
+	a.changed()
 	tt.Frame()
 	if !tt.HasText("signed by its build") {
 		t.Errorf("the hover does not show, texts %q", tt.Texts())

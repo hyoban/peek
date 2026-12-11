@@ -11,10 +11,9 @@ import (
 )
 
 // confirmState is an alert asking before a change that cannot be undone,
-// as discarding, over the window until the user answers it; shown, once
-// AppKit shows it.
+// as discarding, over the window until the user answers it.
 type confirmState struct {
-	open, shown            bool
+	open                   bool
 	title, message, button string
 	do                     func()
 }
@@ -27,28 +26,40 @@ func (a *app) confirm(title, message, button string, do func()) {
 
 // confirmations shows the alert as alerts does: in an NSAlert, a sheet of
 // the window, where there are windows.
-func (a *app) confirmations(c *ui.Context) {
+func (a *app) confirmations() {
+	type asking struct {
+		open                   bool
+		title, message, button string
+	}
+	asked := func() asking {
+		s := a.confirming
+		return asking{s.open, s.title, s.message, s.button}
+	}
 	if !a.native() {
-		if ui.AlertDialog(c.Key("confirm"), &a.confirming.open, a.confirming.title, a.confirming.message, "Cancel", a.confirming.button) == 1 {
-			a.confirming.do()
-		}
-		return
-	}
-	if !a.confirming.open || a.confirming.shown {
-		return
-	}
-	a.confirming.shown = true
-	asked, win := a.confirming, a.win
-	go func() {
-		res, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: win, Type: mygo.MessageWarning,
-			Message: asked.title, Detail: asked.message, Buttons: []string{asked.button, "Cancel"}, CancelButton: 1})
-		win.Update(func() {
-			a.confirming = confirmState{}
-			if err == nil && res.Button == 0 {
-				asked.do()
+		part(a, asked, func(s asking) {
+			if s.open {
+				ui.AlertDialog(boundTo(a, &a.confirming.open), s.title, s.message, ui.AlertButton{Label: "Cancel"},
+					ui.AlertButton{Label: s.button, Destructive: true, OnClick: a.do(a.confirming.do)})
 			}
 		})
-	}()
+		return
+	}
+	ui.Watch(on(a, asked), func(s, _ asking) {
+		if !s.open {
+			return
+		}
+		do, win := a.confirming.do, a.win
+		go func() {
+			res, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: win, Type: mygo.MessageWarning,
+				Message: s.title, Detail: s.message, Buttons: []string{s.button, "Cancel"}, CancelButton: 1})
+			a.update(func() {
+				a.confirming = confirmState{}
+				if err == nil && res.Button == 0 {
+					do()
+				}
+			})
+		}()
+	})
 }
 
 // discardable reports whether the changes shown can be discarded: the
@@ -62,9 +73,9 @@ func (a *app) discardable() bool {
 // discardMenu is the item of a context menu that discards the changes to
 // the files of the diffs, after asking.
 func (a *app) discardMenu(m *ui.Menu, diffs []*fileDiff) {
-	if m.Item("Discard Changes…").Icon(menuIcon("arrow.uturn.backward")).Disabled(!a.discardable() || len(diffs) == 0).Chosen() {
+	m.Item("Discard Changes…").Icon(menuIcon("arrow.uturn.backward")).Disabled(!a.discardable() || len(diffs) == 0).OnClick(a.do(func() {
 		a.confirmDiscard(diffs)
-	}
+	}))
 }
 
 // confirmDiscard asks before discarding the changes to the files of the

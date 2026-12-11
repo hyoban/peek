@@ -20,9 +20,14 @@ type pathTree struct {
 	labels  map[string]string   // the names the rows show, by path
 	parents map[string]string   // the directory each item is in
 	nested  map[string]bool     // files with nested children, still selectable files
-	state   ui.OutlineState[string]
-	row     int
-	reveal  string // the path to choose once its row shows
+	// open are the folders open, and sel the item chosen, which shows
+	// chosen once its row does, "" for none.
+	open *ui.Set[string]
+	sel  *ui.Signal[string]
+	// rev counts the changes of what the tree lists, for list, the one
+	// showing it, to follow.
+	rev  *ui.Signal[int]
+	list *ui.SourceListElement[string, string]
 	filterState
 }
 
@@ -31,11 +36,11 @@ type pathTree struct {
 // folders they are in, open, the folders open before coming back as it
 // clears.
 type filterState struct {
-	filter string              // the query of the field
-	field  ui.SearchFieldState // the field, which the menu bar's Filter Files focuses
-	focus  bool                // the field is to take the keys
-	toList bool                // the tree is to take the keys, as Down in the field asks
-	gen    int                 // counts the trees set, whose open folders differ
+	filter *ui.Signal[string] // the query of the field
+	field  ui.Element         // the field, which the menu bar's Filter Files focuses
+	focus  bool               // the field is to take the keys once it shows
+	toList bool               // the tree is to take them once it shows
+	gen    int                // counts the trees set, whose open folders differ
 	// filtered is the query keep holds the items of, for the tree of
 	// filteredGen; keep is nil without a query. shown are the items each
 	// directory keeps, and matched and total count the files the query
@@ -52,7 +57,13 @@ type filterState struct {
 	savedGen int
 }
 
-func newPathTree() pathTree { return pathTree{row: -1, filterState: filterState{filteredGen: -1}} }
+func newPathTree() pathTree {
+	return pathTree{open: ui.NewSet[string](), sel: ui.NewSignal(""), rev: ui.NewSignal(0),
+		filterState: filterState{filter: ui.NewSignal(""), filteredGen: -1}}
+}
+
+// bump has the list showing the tree list it anew.
+func (t *pathTree) bump() { t.rev.Set(t.rev.Peek() + 1) }
 
 // folded is a tree of paths, built off the UI thread for a pathTree.
 type folded struct {
@@ -218,9 +229,10 @@ func itemPath(item string) string {
 func (t *pathTree) set(f folded) {
 	t.dirs, t.labels, t.parents = f.dirs, f.labels, f.parents
 	t.nested = f.nested
-	t.state.Open.Clear()
-	t.row, t.reveal = -1, ""
+	t.open.Clear()
+	t.sel.Set("")
 	t.gen++
+	t.bump()
 }
 
 // replace replaces the tree with another of mostly the same paths, as
@@ -228,30 +240,28 @@ func (t *pathTree) set(f folded) {
 // item chosen chosen where the new tree has it, so that the rows show
 // at once as they were rather than closed and unchosen for a pass.
 func (t *pathTree) replace(f folded) {
-	opened := slices.Collect(t.state.Open.All())
 	saved := t.savedGen == t.gen
-	chosen := t.chosen()
-	if chosen == "" {
-		chosen = t.reveal
-	}
-	t.set(f)
-	for _, dir := range opened {
-		if len(t.dirs[dir]) > 0 {
-			t.state.Open.Add(dir)
-		}
-	}
+	opened, chosen := t.open.PeekKeys(), t.chosen()
+	t.dirs, t.labels, t.parents, t.nested = f.dirs, f.labels, f.parents, f.nested
+	t.gen++
 	if saved {
 		t.savedGen = t.gen // the folders to open again as the filter clears
 	}
+	t.open.Replace(slices.DeleteFunc(opened, func(dir string) bool { return len(t.dirs[dir]) == 0 })...)
 	if _, ok := t.labels[chosen]; ok {
 		t.show(chosen)
+	} else {
+		t.sel.Set("")
 	}
+	t.bump()
 }
 
-// choose chooses the item, its row known before the outline builds its
-// rows anew, or once it shows; sync then scrolls to it.
+// choose chooses the item, and scrolls to it.
 func (t *pathTree) choose(p string) {
-	t.row, t.reveal = slices.Index(t.rows(), p), p
+	t.sel.Set(p)
+	if t.list != nil && p != "" {
+		t.list.ScrollToKey(p)
+	}
 }
 
 // rows returns the items the outline shows, in its order: each folder's
@@ -262,7 +272,7 @@ func (t *pathTree) rows() []string {
 	walk = func(dir string) {
 		for _, p := range t.entries(dir) {
 			rows = append(rows, p)
-			if t.state.Open.Has(p) {
+			if t.open.Has(p) {
 				walk(p)
 			}
 		}
@@ -275,14 +285,11 @@ func (t *pathTree) rows() []string {
 // tree, opening the folders that hold them. The item chosen stays chosen
 // where it shows, as the rows move under it.
 func (t *pathTree) applyFilter() {
-	q := strings.ToLower(strings.TrimSpace(t.filter))
+	q := strings.ToLower(strings.TrimSpace(t.filter.Peek()))
 	if q == t.filtered && t.filteredGen == t.gen {
 		return
 	}
 	chosen := t.chosen()
-	if chosen == "" {
-		chosen = t.reveal
-	}
 	t.filtered, t.filteredGen = q, t.gen
 	if q == "" {
 		if t.keep == nil {
@@ -290,20 +297,20 @@ func (t *pathTree) applyFilter() {
 		}
 		t.keep, t.shown = nil, nil
 		if t.savedGen == t.gen {
-			t.state.Open.Clear()
+			t.open.Clear()
 			for _, dir := range t.saved {
-				t.state.Open.Add(dir)
+				t.open.Add(dir)
 			}
 		}
 		t.saved = nil
-		t.row = -1
+		t.bump()
 		if chosen != "" {
 			t.show(chosen)
 		}
 		return
 	}
 	if t.keep == nil || t.savedGen != t.gen {
-		t.saved, t.savedGen = slices.Collect(t.state.Open.All()), t.gen
+		t.saved, t.savedGen = t.open.PeekKeys(), t.gen
 	}
 	words := strings.Fields(q)
 	t.keep, t.shown = map[string]bool{}, map[string][]string{}
@@ -322,7 +329,7 @@ func (t *pathTree) applyFilter() {
 			}
 			if walk(p) {
 				kept = true
-				t.state.Open.Add(p)
+				t.open.Add(p)
 			}
 			if kept {
 				t.keep[p] = true
@@ -335,6 +342,7 @@ func (t *pathTree) applyFilter() {
 		return shown != nil
 	}
 	walk("")
+	t.bump()
 	t.choose(chosen)
 }
 
@@ -379,7 +387,7 @@ func (t *pathTree) has(p string) bool {
 func (t *pathTree) openAll() {
 	for dir := range t.dirs {
 		if dir != "" {
-			t.state.Open.Add(dir)
+			t.open.Add(dir)
 		}
 	}
 }
@@ -401,63 +409,54 @@ func (t *pathTree) filesUnder(dir string) []string {
 	return files
 }
 
-// show opens the directories above the file and chooses it, in the pass
-// that builds its row.
+// show opens the directories above the file and chooses it.
 func (t *pathTree) show(p string) {
 	for dir, ok := t.parents[p]; ok && dir != ""; dir, ok = t.parents[dir] {
-		t.state.Open.Add(dir)
+		t.open.Add(dir)
 	}
 	t.choose(p)
 }
 
-// rowOf returns the row of the item as the outline last built its rows,
-// -1 where it does not show.
-func (t *pathTree) rowOf(item string) int {
-	for i := range t.state.Rows() {
-		if t.state.Item(i) == item {
-			return i
-		}
-	}
-	return -1
-}
-
-// chosen returns the path of the row chosen, "" for none.
+// chosen returns the path chosen, "" for none.
 func (t *pathTree) chosen() string {
-	if t.row < 0 || t.row >= t.state.Rows() {
+	p := t.sel.Peek()
+	if _, ok := t.labels[p]; !ok {
 		return ""
 	}
-	return t.state.Item(t.row)
+	return p
 }
 
-// sync chooses the row of the path to reveal, after the outline built
-// its rows; it reports whether it did.
-func (t *pathTree) sync() bool {
-	if t.reveal == "" {
-		return false
+// focusList has the tree take the keys, as Down in its filter's field
+// asks, its first file chosen where none chosen shows.
+func (t *pathTree) focusList() {
+	if t.list == nil || !t.list.Valid() {
+		return
 	}
-	i := t.rowOf(t.reveal)
-	if i < 0 {
-		return false
-	}
-	t.row, t.reveal = i, ""
-	t.state.List.ScrollIntoView(i)
-	return true
-}
-
-func (t *pathTree) view(c *ui.Context, label string, item func(p string) ui.SourceListItem) ui.Element {
-	t.state.List.Selected = &t.row
-	t.state.Indent = 12
-	if t.toList {
-		t.toList = false
-		if t.row < 0 {
-			for i := range t.state.Rows() {
-				if !t.isDir(t.state.Item(i)) {
-					t.row = i
-					break
-				}
+	if rows := t.rows(); !slices.Contains(rows, t.chosen()) {
+		for _, p := range rows {
+			if !t.isDir(p) {
+				t.choose(p)
+				break
 			}
 		}
-		t.state.List.Handle.Focus(c)
 	}
-	return ui.SourceList(c, &t.state, t.entries(""), t.entries, item).Label(label)
+	t.list.Focus()
+}
+
+func (t *pathTree) view(label string, item func(p string) ui.SourceListItem) *ui.SourceListElement[string, string] {
+	ui.Watch(t.filter.Get, func(_, _ string) { t.applyFilter() })
+	follow := func(dir string) []string {
+		t.rev.Get()
+		return t.entries(dir)
+	}
+	t.list = ui.SourceList(func() []string { return follow("") }, func(p string) string { return p }, follow, item).
+		Select(t.sel).Expanded(t.open).Label(label)
+	if p := t.sel.Peek(); p != "" {
+		t.list.ScrollToKey(p)
+	}
+	if t.toList {
+		t.toList = false
+		t.focusList()
+	}
+	return t.list
 }

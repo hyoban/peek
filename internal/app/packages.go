@@ -7,6 +7,7 @@ import (
 
 	"peek/internal/definition"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -235,16 +236,16 @@ func dependencyFindings(d *fileDiff) []definition.Diagnostic {
 // dependencyCard is what npmx found under its line: red for an error, as
 // a critical vulnerability or a deprecation, orange for a warning, the
 // accent for the rest, as a newer version.
-func dependencyCard(c *ui.Context, f definition.Diagnostic) {
-	t := c.Theme()
-	color := t.Accent
-	switch f.Severity {
-	case definition.SeverityError:
-		color = system(c, systemRed)
-	case definition.SeverityWarning:
-		color = system(c, systemOrange)
-	}
-	annotationCard(c, color, func() {
-		ui.Text(c, f.Message).FontSize(smallSize).TextColor(t.Text).Selectable().FillWidth()
+func dependencyCard(severity definition.Severity, message string) {
+	annotationCard(func() style.Color {
+		switch severity {
+		case definition.SeverityError:
+			return system(systemRed)
+		case definition.SeverityWarning:
+			return system(systemOrange)
+		}
+		return style.Palette.Accent
+	}, func() {
+		ui.Text(message).Style(style.FontSize(smallSize), style.TextColor(style.Palette.Text), style.Width(style.Fill)).Selectable()
 	})
 }

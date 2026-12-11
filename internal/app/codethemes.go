@@ -1,7 +1,7 @@
 package app
 
 import (
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui/editor"
 )
 
@@ -214,12 +214,12 @@ func (ch codeThemeChoice) theme(colors *codeColors) *editor.Theme {
 	if colors == nil {
 		return ct
 	}
-	ct.Text = ui.Hex(colors.text)
+	ct.Text = s.Hex(colors.text)
 	for k := range ct.Tokens {
 		ct.Tokens[k].Color = ct.Text
 	}
 	for k, hex := range colors.tokens {
-		ct.Tokens[k].Color = ui.Hex(hex)
+		ct.Tokens[k].Color = s.Hex(hex)
 	}
 	return ct
 }

@@ -93,7 +93,7 @@ func (a *app) keptView() *repoView {
 	v := &repoView{Files: a.mode == modeFiles, Conversations: a.navigator == navConversations, File: a.file}
 	if v.Files {
 		v.File = a.openFile
-		v.Open = slices.Sorted(a.allTree.state.Open.All())
+		v.Open = slices.Sorted(slices.Values(a.allTree.open.PeekKeys()))
 		if a.code != nil && a.codePath == a.openFile {
 			s, text := a.code.Selection(), a.code.Buffer.String()
 			v.Anchor, v.Head = definition.PositionAt(text, s.Anchor), definition.PositionAt(text, s.Head)
@@ -119,10 +119,10 @@ func (a *app) restoreView(v *repoView) {
 		return
 	}
 	if v.Files {
-		a.mode, a.modeChoice = modeFiles, modeFiles
+		a.mode = modeFiles
 		a.openFile = v.File // which loadFiles keeps open
 		for _, dir := range v.Open {
-			a.allTree.state.Open.Add(dir) // which the tree keeps where it has them
+			a.allTree.open.Add(dir) // which the tree keeps where it has them
 		}
 	}
 	if i := slices.IndexFunc(a.conversations, func(c *conversation) bool { return c.ID == v.Conversation }); i >= 0 {

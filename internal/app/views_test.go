@@ -19,6 +19,7 @@ func TestViewsRestore(t *testing.T) {
 	settle(tt)
 	a := p.cur
 	a.setMode(modeFiles)
+	a.changed()
 	settle(tt)
 	a.allTree.show("main.go")
 	settle(tt)

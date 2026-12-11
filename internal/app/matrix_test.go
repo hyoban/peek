@@ -21,6 +21,7 @@ func TestToggleMatrix(t *testing.T) {
 		for _, history := range []bool{true, false} {
 			for _, tree := range []bool{true, false} {
 				a.mode, a.showHistory, a.showTree = mode, history, tree
+				a.changed()
 				settle(tt)
 				name := fmt.Sprintf("%s-mode%d-history%v-tree%v.png", out, mode, history, tree)
 				save(t, name, trafficLights(tt.Image(), 1))

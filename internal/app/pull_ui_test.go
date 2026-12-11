@@ -43,6 +43,7 @@ func TestPullHeader(t *testing.T) {
 
 	// A commit of the branch shows its own message.
 	a.commitRow = 2
+	a.changed()
 	settle(tt)
 	if tt.HasText("By ada into main") || !tt.HasText("Ada") {
 		t.Fatalf("commit shows the pull request: %q", tt.Texts())
@@ -113,6 +114,7 @@ func TestPullHeaderComesInView(t *testing.T) {
 	settle(tt)
 	pr.Body = strings.Repeat("A paragraph of the description.\n\n", 80)
 	a.pullReq = pr
+	a.changed()
 	settle(tt)
 	if r, ok := tt.Find("By ada into main"); !ok || r.H == 0 {
 		t.Fatalf("pull request's header out of sight: %+v", r)
@@ -141,9 +143,9 @@ func pullRepo(t *testing.T) string {
 func TestChecksBadgeBetweenFrames(t *testing.T) {
 	a, _ := testApp(t, pullRepo(t), nil)
 	var item func(git.Commit) ui.SourceListItem
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.view(c)
-		item = a.commitItem(c)
+	tt := ui.NewTester(func() {
+		a.view()
+		item = a.commitItem
 	}, 1200, 800)
 	settle(tt)
 	settle(tt)

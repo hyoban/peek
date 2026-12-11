@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -25,21 +26,22 @@ func TestGallery(t *testing.T) {
 		"Makefile", "pnpm-lock.yaml", ".env", "notes.txt", "photo.png", "x.rs", "x.swift", "x.py", "x.rb",
 		"x.sh", "x.json", "x.html", "x.vue", "x.svelte", "x.java", "x.c", "x.cpp", "x.h", "x.php", "x.sql",
 		"x.lua", "x.toml", "x.zip", "x.pdf", "x.svg", "tsconfig.json", "CHANGELOG.md", "x.scss", "x.dart"}
-	view := func(c *ui.Context) {
-		ui.Grid(c).Columns(4).Gap(6).Padding(12).Fill().Background(c.Theme().Background).Children(func() {
+	view := func() {
+		c := ui.Current()
+		ui.Box().Style(s.Columns(s.Repeat(4, s.Fr(1))), s.Gap(6), s.Padding(12), s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
 			for _, f := range files {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					View(c, f, 16, c.Theme().TextMuted, ui.Color{})
-					ui.Text(c, f).FontSize(15)
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					View(f, 16, s.Palette.TextMuted, s.Color{})
+					ui.Text(f).Style(s.FontSize(15))
 				})
 			}
 			// And folders, closed and open, where VS Code's theme has them.
 			for _, d := range []string{"src", "internal", "docs", ".github", "fonts", "lib"} {
 				for _, open := range []bool{false, true} {
 					if icon := Folder(d, open, c.Theme().Dark); icon != nil {
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Image(c, icon).Size(16, 16).Shrink(0)
-							ui.Text(c, d).FontSize(15)
+						ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+							ui.Image(icon).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+							ui.Text(d).Style(s.FontSize(15))
 						})
 					}
 				}

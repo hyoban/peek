@@ -68,6 +68,7 @@ func TestChangeNavigation(t *testing.T) {
 	var stops []stop
 	for range 6 {
 		a.goChange(1)
+		a.changed()
 		settle(tt)
 		stops = append(stops, stop{a.change.file, a.change.hunk})
 		if a.change.reveal {
@@ -79,6 +80,7 @@ func TestChangeNavigation(t *testing.T) {
 		t.Errorf("Next Change went to %v, want %v", stops, want)
 	}
 	a.goChange(-1)
+	a.changed()
 	settle(tt)
 	if a.change.file != "z01.go" || a.change.hunk != 1 {
 		t.Errorf("Previous Change went to %+v, want z01.go's second", a.change)
@@ -87,6 +89,7 @@ func TestChangeNavigation(t *testing.T) {
 	// Far down, to a file whose diff has not loaded: it loads and shows.
 	for range 30 {
 		a.goChange(1)
+		a.changed()
 		settle(tt)
 	}
 	if a.change.file != "z16.go" || a.change.reveal {
@@ -127,6 +130,7 @@ func TestComments(t *testing.T) {
 	a, tt := testApp(t, testutil.Repo(t), nil)
 	d := a.diffOf["main.go"]
 	a.addComment(d, editor.DiffLineRange{Side: editor.DiffNew, Start: 2, End: 2})
+	a.changed()
 	tt.Frame()
 	if !tt.HasText("Comment") {
 		t.Fatalf("no comment field, texts %q", tt.Texts())
@@ -136,6 +140,7 @@ func TestComments(t *testing.T) {
 	}
 	cm := a.commentsOf(d)[0]
 	cm.draft = "Name this"
+	a.changed()
 	if err := tt.Click("Comment"); err != nil {
 		t.Fatal(err)
 	}
@@ -151,6 +156,7 @@ func TestComments(t *testing.T) {
 		t.Errorf("prompt %q, want %q", got, want)
 	}
 	a.deleteComment(d, cm)
+	a.changed()
 	tt.Frame()
 	if tt.HasText("1 comment") {
 		t.Error("the comment stayed")
@@ -163,6 +169,7 @@ func TestFindingsUnderLines(t *testing.T) {
 		{Priority: 1, Title: "Empty main", Body: "It does nothing.", Path: "main.go", Line: 3},
 		{Priority: 3, Title: "Elsewhere", Path: "other.go", Line: 1},
 	}}
+	a.changed()
 	tt.Frame()
 	if !tt.HasText("[P1] Empty main") || !tt.HasText("It does nothing.") {
 		t.Errorf("the finding does not show under its line, texts %q", tt.Texts())
@@ -176,6 +183,7 @@ func TestFindingsUnderLines(t *testing.T) {
 	}
 	// Out of date, it shows no more.
 	a.review.stale = true
+	a.changed()
 	tt.Frame()
 	if tt.HasText("[P1] Empty main") {
 		t.Error("a stale review's finding shows")
@@ -214,6 +222,7 @@ func TestFarDiffsReleased(t *testing.T) {
 	}
 	for _, d := range a.diffs {
 		a.scrollToFile(d.change.Path)
+		a.changed()
 		settle(tt)
 	}
 	held := 0
@@ -229,6 +238,7 @@ func TestFarDiffsReleased(t *testing.T) {
 		t.Fatal("the diff in view let go")
 	}
 	a.scrollToFile(a.diffs[0].change.Path)
+	a.changed()
 	settle(tt)
 	if a.diffs[0].state == nil {
 		t.Error("the first diff did not load again in view")

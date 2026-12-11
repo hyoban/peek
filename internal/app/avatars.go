@@ -133,7 +133,7 @@ func (a *app) avatar(email string) *ui.Bitmap {
 	}
 	av.pending[email] = true
 	user := av.users[email]
-	a.background(func() func() {
+	load := func() func() {
 		bm, stale := av.load(email, user)
 		return func() {
 			av.loaded[email] = bm
@@ -151,7 +151,13 @@ func (a *app) avatar(email string) *ui.Bitmap {
 				}
 			})
 		}
-	})
+	}
+	if a.inline {
+		// At once, for the view asking for it, which follows nothing then.
+		load()()
+		return av.loaded[email]
+	}
+	a.background(load)
 	return nil
 }
 

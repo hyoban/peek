@@ -369,14 +369,13 @@ func (a *app) reloadFiles() {
 func (a *app) watch() {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.unwatch = cancel
-	win := a.win
 	// The remote, at once and every while, for its new commits: each tick
 	// asks whether the interval the user chose has passed.
 	go func() {
 		tick := time.NewTicker(fetchTick)
 		defer tick.Stop()
 		for {
-			win.Update(a.fetchIfDue)
+			a.update(a.fetchIfDue)
 			select {
 			case <-ctx.Done():
 				return
@@ -389,9 +388,9 @@ func (a *app) watch() {
 			return
 		}
 		if gitOnly(events) {
-			win.Update(a.reread)
+			a.update(a.reread)
 		} else {
-			win.Update(a.refresh)
+			a.update(a.refresh)
 		}
 	})
 	// A linked work tree's index, HEAD and branches are in the main
@@ -400,10 +399,10 @@ func (a *app) watch() {
 	go func() {
 		dirs := git.ReadGitDirs(a.repo)
 		if dirs.Common != "" {
-			go follow(ctx, dirs.Common, sharedChurn(dirs.Own), func([]mygo.FileEvent) { win.Update(a.reread) })
+			go follow(ctx, dirs.Common, sharedChurn(dirs.Own), func([]mygo.FileEvent) { a.update(a.reread) })
 		}
 		if dirs.Apart != "" {
-			go follow(ctx, dirs.Apart, churn, func([]mygo.FileEvent) { win.Update(a.reread) })
+			go follow(ctx, dirs.Apart, churn, func([]mygo.FileEvent) { a.update(a.reread) })
 		}
 	}()
 }

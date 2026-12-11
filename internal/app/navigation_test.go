@@ -14,6 +14,7 @@ import (
 	"peek/internal/git"
 	"peek/internal/testutil"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -46,8 +47,10 @@ func navigationApp(t *testing.T) (*app, *ui.Tester, string) {
 	}
 	a, tt := testApp(t, repo, nil)
 	a.setMode(modeFiles)
+	a.changed()
 	tt.Frame()
 	a.openInFiles(git.Worktree, "main.go")
+	a.changed()
 	tt.Frame()
 	t.Cleanup(a.close)
 	return a, tt, text
@@ -60,23 +63,24 @@ func TestDefinitionPointerFeedback(t *testing.T) {
 		t.Fatal("hover should not query the language server")
 		return nil, nil
 	}}
-	probe := ui.NewTester(func(c *ui.Context) {
-		a.configureNavigation()
-		editor.View(c, a.code).Fill()
+	probe := ui.NewTester(func() {
+		a.each(a.configureNavigation)
+		editor.View(a.code).Style(s.Width(s.Fill), s.Height(s.Fill))
 	}, 600, 300)
-	probe.Move(80, 8)
+	probe.MoveTo(ui.Point{X: 80, Y: 8})
 	probe.HoldModifiers(ui.Cmd)
-	if probe.Cursor() != ui.CursorPointer {
+	if probe.Cursor() != s.CursorPointer {
 		t.Fatal("working-tree identifier did not offer definition lookup")
 	}
 	probe.HoldModifiers(0)
-	if probe.Cursor() != ui.CursorText {
+	if probe.Cursor() != s.CursorText {
 		t.Fatal("releasing Cmd kept the pointing hand")
 	}
 	probe.HoldModifiers(ui.Cmd)
 	a.commits[a.loadedRow].Hash = "historical"
-	probe.Frame()
-	if probe.Cursor() == ui.CursorPointer {
+	a.changed()
+	probe.MoveTo(ui.Point{X: 81, Y: 8}) // as the pointer moves, its shape follows
+	if probe.Cursor() == s.CursorPointer {
 		t.Fatal("historical file offered definition lookup")
 	}
 }
@@ -92,6 +96,7 @@ func TestKotlinDefinitionNavigation(t *testing.T) {
 			a.reloadFiles()
 			settle(tt)
 			a.openInFiles(git.Worktree, name)
+			a.changed()
 			settle(tt)
 			calls := 0
 			a.navigation.client = &fakeDefinitions{lookup: func(path, source string, at int) ([]definition.Location, error) {
@@ -103,6 +108,7 @@ func TestKotlinDefinitionNavigation(t *testing.T) {
 			}}
 			a.code.Select(strings.LastIndex(text, "target"), strings.LastIndex(text, "target"))
 			a.navigation.focus = true
+			a.changed()
 			tt.Frame()
 			tt.Key(0, ui.KeyF12)
 			settle(tt)
@@ -110,7 +116,8 @@ func TestKotlinDefinitionNavigation(t *testing.T) {
 				t.Fatalf("definition: %d calls, cursor %d, selection %q", calls, a.code.Cursor(), a.code.SelectedText())
 			}
 			a.commits[a.loadedRow].Hash = "historical"
-			a.configureNavigation()
+			a.changed()
+			a.each(a.configureNavigation)
 			if a.code.OnDefinition != nil || a.canDefine() {
 				t.Fatal("Kotlin definition enabled in history")
 			}
@@ -157,6 +164,7 @@ func TestDefinitionNavigation(t *testing.T) {
 	a.navigation.client = fake
 	a.code.Select(strings.LastIndex(text, "target"), strings.LastIndex(text, "target"))
 	a.navigation.focus = true
+	a.changed()
 	tt.Frame()
 	tt.Key(0, ui.KeyF12)
 	settle(tt)
@@ -186,26 +194,27 @@ func TestDefinitionNavigation(t *testing.T) {
 		t.Fatal("refresh lost external source")
 	}
 	a.goBack(-1)
+	a.changed()
 	settle(tt)
 	// Ordinary clicks keep selecting text. Cmd-click asks the provider.
 	calls := 0
 	fake.lookup = func(_ string, _ string, _ int) ([]definition.Location, error) { calls++; return nil, nil }
 	a.navigation.client = fake
-	var bounds ui.Rect
-	// Handle geometry is read during construction, only for this test's input.
-	probe := ui.NewTester(func(c *ui.Context) {
-		a.configureNavigation()
-		e := editor.View(c, a.code).Fill().Bind(&a.navigation.editor)
-		_ = e
-		bounds = a.navigation.editor.Bounds(c)
+	var view ui.Element
+	probe := ui.NewTester(func() {
+		a.each(a.configureNavigation)
+		view = editor.View(a.code).Style(s.Width(s.Fill), s.Height(s.Fill))
 	}, 600, 300)
 	probe.Frame()
-	probe.ClickAt(bounds.X+110, bounds.Y+8)
+	bounds := view.Bounds()
+	probe.ClickAt(ui.Point{X: bounds.X + 110, Y: bounds.Y + 8})
 	if calls != 0 {
 		t.Fatal("ordinary click queried a definition")
 	}
 	probe.Advance(time.Second) // the next click is not a double-click selection
-	probe.ClickAtWith(ui.Cmd, bounds.X+110, bounds.Y+8)
+	probe.HoldModifiers(ui.Cmd)
+	probe.ClickAt(ui.Point{X: bounds.X + 110, Y: bounds.Y + 8})
+	probe.HoldModifiers(0)
 	if calls != 1 {
 		t.Fatalf("Cmd-click made %d requests", calls)
 	}
@@ -219,6 +228,7 @@ func TestDefinitionChoicesAndFailures(t *testing.T) {
 	}}
 	a.navigation.client = fake
 	a.goDefinition(strings.LastIndex(text, "target"))
+	a.changed()
 	settle(tt)
 	if !tt.HasText("Choose a definition") {
 		t.Fatalf("no chooser: %q", tt.Texts())
@@ -232,6 +242,7 @@ func TestDefinitionChoicesAndFailures(t *testing.T) {
 	}
 	back := len(a.navigation.back)
 	a.openDefinition(definition.Location{Path: filepath.Join(a.repo, "missing.go")})
+	a.changed()
 	settle(tt)
 	if a.openFile != "main.go" || len(a.navigation.back) != back || !strings.Contains(a.navigation.note, "Could not open") {
 		t.Fatal("failed destination changed navigation")
@@ -240,12 +251,14 @@ func TestDefinitionChoicesAndFailures(t *testing.T) {
 		return nil, errors.New("gopls is not installed")
 	}
 	a.goDefinition(0)
+	a.changed()
 	settle(tt)
 	if !strings.Contains(a.navigation.note, "gopls is not installed") {
 		t.Fatalf("missing-server message %q", a.navigation.note)
 	}
 	fake.lookup = func(string, string, int) ([]definition.Location, error) { return nil, nil }
 	a.goDefinition(0)
+	a.changed()
 	settle(tt)
 	if !tt.HasText("No definition found") {
 		t.Fatalf("no result message %q", a.navigation.note)
@@ -261,11 +274,11 @@ func TestDefinitionStaleResults(t *testing.T) {
 			}}
 			a.navigation.client = fake
 			// Hold the worker's publication until the UI has changed.
-			a.building = true
+			a.holding = true
 			a.goDefinition(0)
-			a.building = false
-			pending := a.published
-			a.published = nil
+			a.holding = false
+			pending := a.held
+			a.held = nil
 			switch action {
 			case "file":
 				a.openInFiles(git.Worktree, "docs/new.md")
@@ -279,6 +292,7 @@ func TestDefinitionStaleResults(t *testing.T) {
 			for _, publish := range pending {
 				publish()
 			}
+			a.changed()
 			tt.Frame()
 			if len(a.navigation.back) != 0 || a.navigation.busy {
 				t.Fatal("stale result navigated")
@@ -293,11 +307,11 @@ func TestDefinitionStaleResults(t *testing.T) {
 func TestFileLoadsRejectOldRevision(t *testing.T) {
 	a, tt, _ := navigationApp(t)
 	oldHash := a.commits[1].Hash
-	a.building = true
+	a.holding = true
 	a.loadText(oldHash, "main.go")
-	a.building = false
-	old := a.published
-	a.published = nil
+	a.holding = false
+	old := a.held
+	a.held = nil
 	a.loadText(git.Worktree, "main.go")
 	for _, publish := range old {
 		publish()
@@ -321,6 +335,7 @@ func TestHoverShowsType(t *testing.T) {
 		t.Fatal("the working tree's Go file offers no hovers")
 	}
 	a.code.OnHover(editor.HoverRequest{Offset: at + 2, Version: a.code.Buffer.Version()})
+	a.changed()
 	tt.Frame()
 	if len(asked) != 1 || asked[0] != at+2 {
 		t.Fatalf("asked %v", asked)
@@ -348,6 +363,7 @@ func TestHoverLinks(t *testing.T) {
 	}
 	// A content mapper links the backend implementation of an operation.
 	a.hoverLink("file://" + backend + "#L3")
+	a.changed()
 	tt.Frame()
 	if filepath.Base(a.openFile) != "backend.py" || a.code.Cursor() != len("a\nb\n") {
 		t.Fatalf("opened %q at %d, note %q", a.openFile, a.code.Cursor(), a.navigation.note)
@@ -366,6 +382,7 @@ func TestHoverExpandsTypes(t *testing.T) {
 	}}
 	tt.Frame()
 	a.code.OnHover(editor.HoverRequest{Offset: strings.LastIndex(text, "target"), Version: a.code.Buffer.Version()})
+	a.changed()
 	tt.Frame()
 	if !tt.HasText("var x Outer") {
 		t.Fatalf("texts %q", tt.Texts())

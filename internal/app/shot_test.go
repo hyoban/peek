@@ -24,6 +24,7 @@ func TestShotOpensCommitFileAndMode(t *testing.T) {
 			break
 		}
 		settle(tt)
+		time.Sleep(50 * time.Millisecond) // the shell shows its prompt in its own time
 	}
 	if a.shot != nil {
 		t.Fatalf("the shot did not finish: %+v", *a.shot)
@@ -53,6 +54,7 @@ func TestShotOpensCommitFileAndMode(t *testing.T) {
 		if a.shot == nil {
 			break
 		}
+		a.changed()
 		settle(tt)
 	}
 	if a.mode != modeChanges || a.terminal.shown {

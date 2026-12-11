@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -31,14 +32,12 @@ type switcherState struct {
 	prErr    string
 	running  string // what is checked out meanwhile, "" for nothing
 	err      string
-	field    ui.Handle // the query's, which takes the keys as it opens
-	focus    bool      // the field is to take the keys, as the menu bar opened the switcher
 	// moved is the row the arrows or the pointer moved to, for the query
 	// movedFor; reveal scrolls it into view.
 	moved    int
 	movedFor string
 	reveal   bool
-	button   ui.Handle // the branch's name, under which the switcher shows
+	button   ui.Element // the branch's name, under which the switcher shows
 }
 
 // The switcher's tabs: the branches, local then remote, and the open pull
@@ -69,77 +68,49 @@ func (s switchTarget) String() string {
 // branchLabel is the branch checked out, muted beside the project's name,
 // which gives way to it when the toolbar is narrow; a click on it lists
 // the branches and pull requests to switch to.
-func (a *app) branchLabel(c *ui.Context) {
-	if a.branch == "" {
-		return
-	}
-	t := c.Theme()
-	b := ui.ButtonBase(c.Key("branch")).Bind(&a.switcher.button).Shrink(1).MinWidth(0).Padding(t.Space(0.5), t.Space(1.5)).
-		Radius(t.Radius).TextColor(t.TextMuted).Label("Switch Branch").Tooltip(a.branch).
-		Disabled(a.push.running || a.review.running || a.pull.running)
-	flat(b, t, a.switcher.open)
-	b.OnClick(func() {
-		if a.switcher.open {
-			a.switcher.open = false
-			return
-		}
-		a.openSwitcher()
-		a.switcher.focus = true
-	})
-	b.ContextMenu(func(m *ui.Menu) { copyBranchItem(c, m, a.branch) })
-	b.Children(func() {
-		ui.Row(c).MinWidth(0).Gap(t.Space(1)).AlignItems(ui.Center).Children(func() {
-			branchIcon.show(c, 12).Shrink(0)
-			ui.Text(c, a.branch).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+func (a *app) branchLabel() {
+	a.when(func() bool { return a.branch != "" }, func() {
+		branch := on(a, func() string { return a.branch })
+		open := boundTo(a, &a.switcher.open)
+		b := ui.ButtonBase().Style(style.Shrink(1), style.MinWidth(0), style.Padding(sp(0.5), sp(1.5)), style.Radius(radius), style.TextColor(style.Palette.TextMuted)).
+			Label("Switch Branch").Tooltip(branch).
+			Disabled(on(a, func() bool { return a.push.running || a.review.running || a.pull.running }))
+		flat(b, open.Get)
+		b.OnClick(a.do(a.toggleSwitcher))
+		b.ContextMenu(func(m *ui.Menu) { copyBranchItem(m, a.branch) })
+		b.Children(func() {
+			ui.Row().Style(style.MinWidth(0), style.Gap(sp(1)), style.Align(style.Center)).Children(func() {
+				branchIcon.show(12).Style(style.NoShrink(true))
+				ui.Text(branch).Style(style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+			})
 		})
+		a.switcher.button = b
+		if !a.native() {
+			ui.Popover(b, open, func(ui.Element) { a.switcherPanel() })
+		}
 	})
 }
 
-// branchSwitcher shows the switcher under the branch's name, out of the
-// toolbar, whose keys move among its controls alone: in an NSPopover,
-// where there are windows, under the toolbar's item where AppKit's
-// toolbar shows.
-func (a *app) branchSwitcher(c *ui.Context) {
+// branchSwitcher shows the switcher under the branch's name in an
+// NSPopover, where there are windows: under the toolbar's item where
+// AppKit's toolbar shows.
+func (a *app) branchSwitcher() {
+	if !a.native() {
+		return // in a popover of the view's (branchLabel)
+	}
 	if a.switcherPopover.height == 0 {
 		// As tall as it lays out, from the first: it would grow from a
 		// guess in sight.
 		a.switcherPopover.height = a.switcherHeight()
 	}
-	if a.nativeBar {
-		r, ok := a.win.ToolbarItemBounds("branch")
-		if !ok && a.switcherPopover.win == nil {
-			a.switcher.open = false // nowhere to show it from
-			return
+	a.popover(&a.switcherPopover, boundTo(a, &a.switcher.open), func() mygo.Rectangle {
+		if a.nativeBar {
+			r, _ := a.win.ToolbarItemBounds("branch")
+			return r
 		}
-		a.popover(&a.switcherPopover, &a.switcher.open, r, switcherWidth+2*popoverPadding, func(c *ui.Context) {
-			a.focusSwitcher(c)
-			a.switcherPanel(c)
-		})
-		return
-	}
-	anchor := c.Resolve(a.switcher.button)
-	if !anchor.Valid() {
-		return
-	}
-	if a.native() {
-		b := anchor.Bounds()
-		r := mygo.Rectangle{X: int(b.X), Y: int(b.Y), Width: int(b.W), Height: int(b.H)}
-		a.popover(&a.switcherPopover, &a.switcher.open, r, switcherWidth+2*popoverPadding, func(c *ui.Context) {
-			a.focusSwitcher(c)
-			a.switcherPanel(c)
-		})
-		return
-	}
-	a.focusSwitcher(c)
-	ui.Popover(c.Key("branches"), anchor, &a.switcher.open, func() { a.switcherPanel(c) })
-}
-
-// focusSwitcher gives the switcher's field the keys, as it opens.
-func (a *app) focusSwitcher(c *ui.Context) {
-	if a.switcher.focus {
-		a.switcher.focus = false
-		a.switcher.field.Focus(c)
-	}
+		b := a.switcher.button.Bounds()
+		return mygo.Rectangle{X: int(b.X), Y: int(b.Y), Width: int(b.W), Height: int(b.H)}
+	}, switcherWidth+2*popoverPadding, a.switcherPanel)
 }
 
 // switcherWidth is the width of the switcher's content, and
@@ -420,25 +391,25 @@ func (a *app) switchTo(target switchTarget) {
 // what is checked out or why it was not. As a menu, the row under the
 // pointer or that the arrows move to is highlighted, which Enter checks
 // out.
-func (a *app) switcherPanel(c *ui.Context) {
-	t := c.Theme()
+func (a *app) switcherPanel() {
 	s := &a.switcher
-	ui.Column(c).Width(switcherWidth).Gap(t.Space(1)).Children(func() {
-		if a.github != "" {
-			ui.Row(c).FillWidth().Justify(ui.Center).Padding(0, 0, t.Space(1), 0).Children(func() {
-				tab := s.tab
-				modeSwitch(c, &s.tab, "Branches", "Pull Requests").Label("Show")
-				if s.tab != tab {
-					s.moved, s.movedFor = 0, "\x00" // the highlight starts again at the top
-				}
+	ui.Column().Style(style.Width(switcherWidth), style.Gap(sp(1))).Children(func() {
+		a.when(func() bool { return a.github != "" }, func() {
+			tab := bound(a, func() int { return s.tab }, func(tab int) {
+				s.tab = tab
+				s.moved, s.movedFor = 0, "\x00" // the highlight starts again at the top
 			})
-		}
-		placeholder := "Branch, or pull request number or link"
-		if a.tab() == switchPulls {
-			placeholder = "Pull request title, branch, author, number or link"
-		}
-		ui.TextInput(c.Key("branch-query"), &s.query).Bind(&s.field).Label("Branch or pull request").
-			Placeholder(placeholder).OnTextKey(func(k ui.TextKey) bool {
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(0, 0, sp(1), 0)).Children(func() {
+				modeSwitch(tab, "Branches", "Pull Requests").Label("Show")
+			})
+		})
+		ui.TextInput(boundTo(a, &s.query)).
+			Placeholder(on(a, func() string {
+				if a.tab() == switchPulls {
+					return "Pull request title, branch, author, number or link"
+				}
+				return "Branch, or pull request number or link"
+			})).OnTextKey(func(k ui.TextKey) bool {
 			switch {
 			case k.Mods == 0 && k.Key == ui.KeyDown:
 				a.moveHighlight(1)
@@ -449,138 +420,168 @@ func (a *app) switcherPanel(c *ui.Context) {
 			default:
 				return false
 			}
+			a.changed()
 			return true
-		})
-		rows, preferred := a.rows()
-		lit := a.highlighted(len(rows), preferred)
-		ui.Scroll(c.Key("branch-list")).FillWidth().Height(switcherListHeight).Shrink(0).Children(func() {
-			ui.Column(c).FillWidth().Gap(1).Children(func() {
-				if !s.listed && a.tab() == switchBranches {
-					ui.Row(c).FillWidth().Justify(ui.Center).Padding(t.Space(2)).Children(func() { ui.Spinner(c).Label("Loading") })
-				}
-				for i, row := range rows {
-					if row.heading != "" {
-						switcherHeading(c, row.heading)
+		}).Label("Branch or pull request").AutoFocus()
+
+		lit := ui.NewMemo(on(a, func() switchTarget {
+			rows, preferred := a.rows()
+			if i := a.highlighted(len(rows), preferred); i >= 0 {
+				return rows[i].target
+			}
+			return switchTarget{}
+		}))
+		ui.ScrollView().Style(style.Width(style.Fill), style.Height(switcherListHeight), style.NoShrink(true)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(1)).Children(func() {
+				a.when(func() bool { return !s.listed && a.tab() == switchBranches }, func() { switcherLoading("Loading") })
+				ui.For(on(a, func() []switchRow {
+					rows, _ := a.rows()
+					return rows
+				}), func(row switchRow) switchTarget { return row.target }, func(row switchRow) { a.switcherRow(row, lit) })
+				part(a, a.switcherEmpty, func(note string) {
+					if note != "" {
+						switcherNote(note)
 					}
-					if a.switcherRow(c, row, i == lit) {
-						s.moved, s.movedFor = i, s.query
-					}
-				}
-				if a.tab() != switchPulls {
-					if len(rows) == 0 && s.listed {
-						switcherNote(c, "No branches match")
-					}
-					return
-				}
-				_, _, prs, named := a.matches()
-				switch {
-				case named > 0:
-				case !s.prsRead:
-					ui.Row(c).FillWidth().Justify(ui.Center).Padding(t.Space(2)).Children(func() { ui.Spinner(c).Label("Loading pull requests") })
-				case s.prErr != "":
-					switcherNote(c, s.prErr)
-				case len(prs) == 0 && s.query != "":
-					switcherNote(c, "No pull requests match")
-				case len(prs) == 0:
-					switcherNote(c, "No open pull requests")
-				}
+				})
+				a.when(func() bool {
+					_, _, _, named := a.matches()
+					return a.tab() == switchPulls && named == 0 && !s.prsRead
+				}, func() { switcherLoading("Loading pull requests") })
 			})
 		})
-		switch {
-		case s.running != "":
-			ui.Row(c).FillWidth().Gap(t.Space(1.5)).AlignItems(ui.Center).Padding(t.Space(1), t.Space(2)).Children(func() {
-				ui.Spinner(c).Size(12, 12).Label("Checking out")
-				ui.Text(c, "Checking out "+s.running+"…").FontSize(smallSize).TextColor(t.TextMuted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-			})
-		case s.err != "":
-			ui.Text(c, s.err).FontSize(smallSize).TextColor(system(c, systemRed)).Selectable().
-				Padding(t.Space(1), t.Space(2)).FillWidth()
-		}
+		part(a, func() [2]string { return [2]string{s.running, s.err} }, func(st [2]string) {
+			switch running, err := st[0], st[1]; {
+			case running != "":
+				ui.Row().Style(style.Width(style.Fill), style.Gap(sp(1.5)), style.Align(style.Center), style.Padding(sp(1), sp(2))).Children(func() {
+					ui.Spinner().Style(style.Width(12), style.Height(12)).Label("Checking out")
+					ui.Text("Checking out "+running+"…").Style(style.FontSize(smallSize), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+				})
+			case err != "":
+				ui.Text(err).Style(style.FontSize(smallSize), textColor(systemRed), style.Padding(sp(1), sp(2)), style.Width(style.Fill)).Selectable()
+			}
+		})
 	})
 }
 
-func switcherHeading(c *ui.Context, title string) {
-	t := c.Theme()
-	ui.Text(c, title).FontSize(smallSize).FontWeight(600).TextColor(t.TextMuted).SingleLine().
-		Padding(t.Space(1.5), t.Space(2), t.Space(0.5), t.Space(2))
+// switcherEmpty tells why the tab lists nothing, "" where it does, or
+// loads.
+func (a *app) switcherEmpty() string {
+	s := &a.switcher
+	if a.tab() != switchPulls {
+		if rows, _ := a.rows(); len(rows) == 0 && s.listed {
+			return "No branches match"
+		}
+		return ""
+	}
+	_, _, prs, named := a.matches()
+	switch {
+	case named > 0 || !s.prsRead:
+	case s.prErr != "":
+		return s.prErr
+	case len(prs) == 0 && s.query != "":
+		return "No pull requests match"
+	case len(prs) == 0:
+		return "No open pull requests"
+	}
+	return ""
 }
 
-func switcherNote(c *ui.Context, note string) {
-	t := c.Theme()
-	ui.Text(c, note).FontSize(smallSize).TextColor(t.TextMuted).Padding(t.Space(1), t.Space(2)).FillWidth()
+func switcherLoading(label string) {
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(sp(2))).Children(func() { ui.Spinner().Label(label) })
+}
+
+func switcherHeading(title string) {
+	ui.Text(title).Style(style.FontSize(smallSize), style.FontWeight(600), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Padding(sp(1.5), sp(2), sp(0.5), sp(2)))
+}
+
+func switcherNote(note string) {
+	ui.Text(note).Style(style.FontSize(smallSize), style.TextColor(style.Palette.TextMuted), style.Padding(sp(1), sp(2)), style.Width(style.Fill))
 }
 
 // switcherRow is a row to check out, the branch checked out marked, and
-// those of other work trees; lit, in the accent as a menu's highlighted
-// item. It reports whether the pointer is on it, which highlights it.
-func (a *app) switcherRow(c *ui.Context, row switchRow, lit bool) (hovered bool) {
-	t := c.Theme()
-	target, title, detail := row.target, row.title, row.detail
-	key := "branch:" + target.branch
-	if target.pr > 0 {
-		key = "pr:" + strconv.Itoa(target.pr)
+// those of other work trees; in the accent where it is the one lit, as a
+// menu's highlighted item, which the pointer moving on it makes it.
+func (a *app) switcherRow(row switchRow, lit *ui.Memo[switchTarget]) {
+	if row.heading != "" {
+		switcherHeading(row.heading)
 	}
-	current := target.pr == 0 && !target.remote && target.branch == a.branch
+	target, title, detail := row.target, row.title, row.detail
+	isLit := func() bool { return lit.Get() == target }
+	// ink is the color of a part of the row, which shows on the accent
+	// where it is lit.
+	ink := func(plain, onAccent style.Color) func() style.Color {
+		return func() style.Color {
+			if isLit() {
+				return onAccent
+			}
+			return plain
+		}
+	}
+	current := on(a, func() bool { return target.pr == 0 && !target.remote && target.branch == a.branch })
 	tooltip := title
 	if target.worktree != "" {
 		detail, tooltip = "Worktree", title+"\nOpens the worktree at "+target.worktree
 	}
-	text, muted := t.Text, t.TextMuted
-	b := ui.ButtonBase(c.Key(key)).FillWidth().Padding(t.Space(1), t.Space(2)).Radius(t.Radius).
-		Label(title).Tooltip(tooltip).Disabled(a.switcher.running != "" || a.pull.running)
-	if lit {
-		text, muted = t.AccentText, t.AccentText.Alpha(0.72)
-		b.Background(t.Accent)
-		if a.switcher.reveal {
+	b := ui.ButtonBase().Style(style.Width(style.Fill), style.Padding(sp(1), sp(2)), style.Radius(radius), style.Background(ink(style.Transparent, style.Palette.Accent))).
+		Label(title).Tooltip(tooltip).Disabled(on(a, func() bool { return a.switcher.running != "" || a.pull.running }))
+	a.each(func() {
+		if a.switcher.reveal && lit.Peek() == target {
 			a.switcher.reveal = false
-			// The current branch in the middle of the list, as the list
-			// opens.
-			b.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter})
+			// In the middle of the list, as the arrows move to it.
+			b.ScrollIntoView(ui.ScrollIntoViewOptions{Align: style.Center})
 		}
-	}
-	b.OnClick(func() { a.switchTo(target) })
+	})
+	b.OnPointerMove(func(_, _ float32) {
+		if lit.Peek() == target {
+			return
+		}
+		rows, _ := a.rows()
+		if i := slices.IndexFunc(rows, func(r switchRow) bool { return r.target == target }); i >= 0 {
+			a.switcher.moved, a.switcher.movedFor = i, a.switcher.query
+			a.changed()
+		}
+	})
+	b.OnClick(a.do(func() { a.switchTo(target) }))
 	if row.branch != "" || target.worktree != "" {
 		b.ContextMenu(func(m *ui.Menu) {
 			if row.branch != "" {
-				copyBranchItem(c, m, row.branch)
+				copyBranchItem(m, row.branch)
 			}
 			if target.worktree != "" {
 				m.Separator()
-				if m.Item("Remove Worktree…").Icon(menuIcon("trash")).Disabled(a.worktreeBusy()).Chosen() {
+				m.Item("Remove Worktree…").Icon(menuIcon("trash")).Disabled(a.worktreeBusy()).OnClick(a.do(func() {
 					a.switcher.open = false
 					a.confirmRemoveWorktree(target.worktree, cmp.Or(row.branch, target.branch))
-				}
+				}))
 			}
 		})
 	}
+	muted := ink(style.Palette.TextMuted, style.Palette.AccentText.Alpha(0.72))
 	b.Children(func() {
-		ui.Row(c).FillWidth().Gap(t.Space(2)).AlignItems(ui.Center).Children(func() {
-			row.icon.show(c, 14).Shrink(0).TextColor(muted)
-			weight := 400
-			if current {
-				weight = 600
-			}
-			ui.Text(c, title).FontWeight(weight).TextColor(text).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-			if detail != "" {
-				ui.Text(c, detail).FontSize(smallSize).TextColor(muted).SingleLine().Ellipsis("…").Shrink(2).MinWidth(0).MaxWidth(150)
-			}
-			if current {
-				check := t.Accent
-				if lit {
-					check = t.AccentText
+		ui.Row().Style(style.Width(style.Fill), style.Gap(sp(2)), style.Align(style.Center)).Children(func() {
+			row.icon.show(14).Style(style.NoShrink(true), style.TextColor(muted))
+			ui.Text(title).Style(style.FontWeight(func() style.Weight {
+				if current() {
+					return 600
 				}
-				checkIcon.show(c, 12).Shrink(0).TextColor(check)
+				return 400
+			}), style.TextColor(ink(style.Palette.Text, style.Palette.AccentText)), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			if detail != "" {
+				ui.Text(detail).Style(style.FontSize(smallSize), style.TextColor(muted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(2), style.MinWidth(0), style.MaxWidth(150))
 			}
+			ui.Show(current, func() {
+				checkIcon.show(12).Style(style.NoShrink(true), style.TextColor(ink(style.Palette.Accent, style.Palette.AccentText)))
+			})
 		})
 	})
-	return b.Hovered() && !lit
 }
 
 // copyBranchItem is the item of a branch's context menu that copies its
 // name.
-func copyBranchItem(c *ui.Context, m *ui.Menu, branch string) {
-	if m.Item("Copy Branch Name").Icon(menuIcon("doc.on.doc")).Chosen() {
-		c.Services().WriteClipboard(branch)
+func copyBranchItem(m *ui.Menu, branch string) {
+	c := ui.Current()
+	m.Item("Copy Branch Name").Icon(menuIcon("doc.on.doc")).OnClick(func() {
+		c.WriteClipboard(branch)
 		c.Toast("Branch Name Copied")
-	}
+	})
 }

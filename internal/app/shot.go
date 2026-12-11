@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -34,16 +35,35 @@ func shotFromEnv() *shot {
 		terminal: os.Getenv("PEEK_SHOT_TERMINAL") != "", command: os.Getenv("PEEK_SHOT_TERMINAL"), row: -1}
 }
 
-// applyShot takes the app a step toward its shot in a pass, as what it
+// shotStep is how long after a step toward a shot the next comes.
+const shotStep = 50 * time.Millisecond
+
+// followShot takes the app toward its shot, a step after another, until it
+// shows.
+func (a *app) followShot() {
+	if a.shot == nil {
+		return
+	}
+	c := ui.Current()
+	var step func()
+	step = func() {
+		a.changed()
+		if a.shot != nil {
+			c.After(shotStep, step)
+		}
+	}
+	c.After(shotStep, step)
+}
+
+// applyShot takes the app a step toward its shot, as what it
 // needs loads: the commit, once the history shows it, then the file,
 // once its changes are, then the files mode, then the terminal, and the
 // command once its shell has started.
-func (a *app) applyShot(c *ui.Context) {
+func (a *app) applyShot() {
 	s := a.shot
 	if s == nil {
 		return
 	}
-	defer c.Services().Invalidate() // until it is done
 	switch {
 	case s.row < 0:
 		for i, cm := range a.commits {
@@ -68,9 +88,6 @@ func (a *app) applyShot(c *ui.Context) {
 	case s.terminal != a.terminal.shown:
 		a.toggleTerminal()
 		a.terminal.height = max(a.terminal.height, shotTerminal)
-		if a.projects != nil {
-			a.projects.syncMenu()
-		}
 	case s.command != "":
 		// The command goes once the shell shows its prompt, not to be
 		// echoed ahead of it.

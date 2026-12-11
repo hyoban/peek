@@ -2,70 +2,17 @@ package app
 
 import (
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// child is a window of AppKit's own over the project's window, a
-// popover, which shows while the *open it was opened for is true. Its
-// view and the window's show the same state, so each redraws the other
-// after a pass of its own; the pass a redraw asks for asks for none
-// back, which would go on forever.
+// child is a popover of AppKit's, a window of its own over the project's,
+// which shows while what it was opened for is open. It shows the same
+// state as the window, and follows it as the window does.
 type child struct {
-	win                   *mygo.Window
-	fromParent, fromChild bool
-	// build is the view's, as the window's last pass gave it.
-	build func(c *ui.Context)
-	// box is a popover's content, and height its height as last laid out.
-	box    ui.Handle
+	win *mygo.Window
+	// height is its content's as last laid out, for it to open at.
 	height int
-}
-
-// follow opens the child with open as *open turns true, closes it as it
-// turns false, and redraws it after a pass of the project's window. The
-// user closing it, as a click outside a popover does, sets *open false.
-func (a *app) follow(ch *child, open *bool, create func(view func(c *ui.Context)) *mygo.Window, build func(c *ui.Context)) {
-	ch.build = build
-	switch {
-	case *open && ch.win == nil:
-		parent := a.win
-		ch.win = create(func(c *ui.Context) {
-			if ch.win == nil {
-				return // closed meanwhile
-			}
-			a.childTheme(c)
-			ch.build(c)
-			if ch.fromParent {
-				ch.fromParent = false
-			} else {
-				ch.fromChild = true
-				parent.Invalidate()
-			}
-		})
-		ch.win.OnClosed(func() {
-			ch.win = nil
-			*open = false
-			parent.Invalidate()
-		})
-	case !*open && ch.win != nil:
-		ch.win.Close()
-	case ch.win != nil:
-		if ch.fromChild {
-			ch.fromChild = false
-		} else {
-			ch.fromParent = true
-			ch.win.Invalidate()
-		}
-	}
-}
-
-// childTheme gives a child's pass the window's theme, its text at the
-// app's size.
-func (a *app) childTheme(c *ui.Context) {
-	t := c.Theme()
-	xcodeGrays(t, c.Preferences().HighContrast)
-	t.FontSize = fontSize * c.Preferences().TextScale
-	unhovered(t)
-	c.SetTheme(t)
 }
 
 // native reports whether the project's popovers and sheets are AppKit's,
@@ -73,29 +20,53 @@ func (a *app) childTheme(c *ui.Context) {
 // them in the window's view.
 func (a *app) native() bool { return a.win != nil && !a.inline }
 
-// popover shows build in an NSPopover under anchor while *open is true,
+// popover shows build in an NSPopover under anchor while open is true,
 // width wide and as tall as its content: the system's material, arrow and
 // animation, closing as the user clicks elsewhere or presses Escape.
-func (a *app) popover(ch *child, open *bool, anchor mygo.Rectangle, width int, build func(c *ui.Context)) {
-	a.follow(ch, open, func(view func(c *ui.Context)) *mygo.Window {
-		return mygo.NewFlyout(mygo.FlyoutOptions{
-			Parent:    a.win,
-			Anchor:    anchor,
-			Width:     width,
-			Height:    max(ch.height, 120), // until its content is laid out
-			Focusable: true,
-			Popover:   true,
-			Content:   ui.View(view),
-		})
-	}, func(c *ui.Context) {
-		c.Root().Background(ui.Transparent) // over the popover's material
-		ui.Column(c).Bind(&ch.box).FillWidth().Padding(popoverPadding).Children(func() { build(c) })
-		// As tall as the content laid out last, which the next pass shows.
-		if e := c.Resolve(ch.box); e.Valid() {
-			if h := int(e.Bounds().H + 0.5); h > 0 && h != ch.height {
-				ch.height = h
-				ch.win.SetContentSize(width, h)
-			}
+func (a *app) popover(ch *child, open *ui.Signal[bool], anchor func() mygo.Rectangle, width int, build func()) {
+	ui.Watch(open.Get, func(on, _ bool) {
+		switch {
+		case on && ch.win == nil:
+			win := mygo.NewFlyout(mygo.FlyoutOptions{
+				Parent:    a.win,
+				Anchor:    anchor(),
+				Width:     width,
+				Height:    max(ch.height, 120), // until its content is laid out
+				Focusable: true,
+				Popover:   true,
+				Content:   ui.View(func() { popoverContent(ch, width, build) }),
+			})
+			ch.win = win
+			win.OnClosed(func() {
+				if ch.win == win {
+					ch.win = nil
+				}
+				open.Set(false)
+			})
+		case !on && ch.win != nil:
+			ch.win.Close()
+		}
+	})
+	ui.OnCleanup(func() {
+		if ch.win != nil {
+			ch.win.Close()
+		}
+	})
+}
+
+// popoverContent is the view of a popover's window, over its material,
+// which the window follows the height of.
+func popoverContent(ch *child, width int, build func()) {
+	c := ui.Current()
+	c.Root().Style(s.Background(s.Transparent))
+	var box ui.Element
+	ui.Themed(windowTheme()).Style(s.Width(s.Fill), s.Background(s.Transparent)).Children(func() {
+		box = ui.Column().Style(s.Width(s.Fill), s.Padding(popoverPadding)).Children(build)
+	})
+	ui.Watch(func() int { return int(box.Size().Get().Height + 0.5) }, func(h, _ int) {
+		if h > 0 && h != ch.height && ch.win != nil {
+			ch.height = h
+			ch.win.SetContentSize(width, h)
 		}
 	})
 }

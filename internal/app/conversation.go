@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"crypto/sha1"
 	"encoding/json"
 	"fmt"
@@ -8,10 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"peek/internal/review"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
@@ -203,26 +206,26 @@ func (a *app) showNavigator(n int) {
 // toolbar does not show them (chooseNavigator): the files and the
 // conversations with Codex, as Xcode's navigator bar, a capsule of
 // symbols, the one shown raised.
-func (a *app) navigatorBar(c *ui.Context) {
+func (a *app) navigatorBar() {
 	if a.nativeBar {
 		return
 	}
-	t := c.Theme()
-	ui.Row(c).Shrink(0).FillWidth().Padding(t.Space(1), t.Space(2)).Children(func() {
-		ui.Row(c).FillWidth().Justify(ui.SpaceAround).Padding(2).Radius(999).Background(t.Text.Alpha(0.06)).Children(func() {
+	ui.Row().Style(s.NoShrink(true), s.Width(s.Fill), s.Padding(sp(1), sp(2))).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceAround), s.Padding(2), s.Radius(999), s.Background(s.Palette.Text.Alpha(0.06))).Children(func() {
 			for _, nav := range []struct {
 				n     int
 				label string
 				icon  glyph
 			}{{navFiles, "File Navigator", folderIcon}, {navConversations, "Conversation Navigator", commentIcon}} {
-				on := a.navigator == nav.n
-				b := ui.ButtonBase(c.Key("nav-" + nav.label)).Grow(1).Height(24).Radius(999).AlignItems(ui.Center).Justify(ui.Center).
-					Label(nav.label).Tooltip(nav.label).Selected(on).TextColor(t.TextMuted)
-				if on {
-					b.Background(t.Text.Alpha(0.1)).TextColor(t.Text)
-				}
-				b.Children(func() { nav.icon.show(c, 15) })
-				b.OnClick(func() { a.showNavigator(nav.n) })
+				shown := on(a, func() bool { return a.navigator == nav.n })
+				b := ui.ButtonBase().Style(s.Grow(1), s.Height(24), s.Radius(999), s.Align(s.Center), s.Justify(s.Center), s.Dynamic(func() s.Attr {
+					if shown() {
+						return s.Of(s.Background(s.Palette.Text.Alpha(0.1)), s.TextColor(s.Palette.Text))
+					}
+					return s.TextColor(s.Palette.TextMuted)
+				})).Label(nav.label).Tooltip(nav.label).Selected(shown)
+				b.Children(func() { nav.icon.show(15) })
+				b.OnClick(a.do(func() { a.showNavigator(nav.n) }))
 			}
 		})
 	})
@@ -230,58 +233,49 @@ func (a *app) navigatorBar(c *ui.Context) {
 
 // capsuleButton is a button as Xcode's navigators head their lists with,
 // New Conversation's: a capsule of the control's fill.
-func capsuleButton(c *ui.Context, key, label string) ui.Element {
-	t := c.Theme()
-	b := ui.ButtonBase(c.Key(key)).Shrink(0).Height(26).Padding(0, t.Space(3)).Radius(999).AlignItems(ui.Center).
-		Background(t.Text.Alpha(0.08)).Label(label)
-	b.Children(func() { ui.Text(c, label).FontSize(fontSize).SingleLine() })
+func capsuleButton(label string) ui.Element {
+	b := ui.ButtonBase().Style(s.NoShrink(true), s.Height(26), s.Padding(0, sp(3)), s.Radius(999), s.Align(s.Center), s.Background(s.Palette.Text.Alpha(0.08))).Label(label)
+	b.Children(func() { ui.Text(label).Style(s.FontSize(fontSize), s.SingleLine(true)) })
 	return b
 }
 
 // conversationsPane is the sidebar's list of conversations, newest first,
 // under New Conversation, which shows a new one, empty, to write in.
-func (a *app) conversationsPane(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).Shrink(0).FillWidth().Padding(t.Space(1), t.Space(3)).Children(func() {
-		capsuleButton(c, "new-conversation", "New Conversation").OnClick(a.newDraft)
+func (a *app) conversationsPane() {
+	ui.Row().Style(s.NoShrink(true), s.Width(s.Fill), s.Padding(sp(1), sp(3))).Children(func() {
+		capsuleButton("New Conversation").OnClick(a.do(a.newDraft))
 	})
-	if len(a.conversations) == 0 {
-		emptyNote(c, "No Conversations")
-		return
-	}
-	a.convList.List.Selected = &a.convRow
-	a.convList.RowHeight = 40 // of two lines
-	// The conversation deleted goes once the list is built, as its rows
-	// come from the conversations.
-	var deleted *conversation
-	item := a.conversationItem(c, &deleted)
-	list := ui.SourceList(c.Key("conversations"), &a.convList, a.conversations, func(*conversation) []*conversation { return nil }, item)
-	sideList(c, list).Label("Conversations")
-	if deleted != nil {
-		a.deleteConversation(deleted)
-	}
+	a.when(func() bool { return len(a.conversations) > 0 }, func() {
+		chosen := bound(a, func() string {
+			if a.convRow < 0 || a.convRow >= len(a.conversations) {
+				return ""
+			}
+			return a.conversations[a.convRow].ID
+		}, func(id string) {
+			a.convRow = slices.IndexFunc(a.conversations, func(c *conversation) bool { return c.ID == id })
+		})
+		ui.SourceList(on(a, func() []*conversation { return slices.Clone(a.conversations) }), func(c *conversation) string { return c.ID },
+			func(*conversation) []*conversation { return nil }, a.conversationItem).Select(chosen).
+			RowHeight(40). // of two lines
+			Label("Conversations").Style(s.Grow(1), s.Width(s.Fill))
+	}, func() { emptyNote("No Conversations") })
 }
 
-// conversationItem returns what describes the row of a conversation, as a
-// source list's: its title, over when and what of, and Codex working on
-// it. Delete Conversation in its context menu sets deleted.
-func (a *app) conversationItem(c *ui.Context, deleted **conversation) func(conv *conversation) ui.SourceListItem {
-	services := c.Services()
-	return func(conv *conversation) ui.SourceListItem {
-		detail := shortDate(conv.Created, time.Now())
-		if conv.Scope != "" {
-			detail += " · " + conv.Scope
-		}
-		return ui.SourceListItem{Title: conv.Title, Subtitle: detail, Busy: a.running(conv), Menu: func(m *ui.Menu) {
-			if m.Item("Copy Conversation").Icon(menuIcon("doc.on.doc")).Chosen() {
-				services.WriteClipboard(conv.text())
-			}
-			m.Separator()
-			if m.Item("Delete Conversation").Icon(menuIcon("trash")).Chosen() {
-				*deleted = conv
-			}
-		}}
+// conversationItem describes the row of a conversation, as a source
+// list's: its title, over when and what of, and Codex working on it.
+func (a *app) conversationItem(conv *conversation) ui.SourceListItem {
+	a.rev.Get()
+	detail := shortDate(conv.Created, time.Now())
+	if conv.Scope != "" {
+		detail += " · " + conv.Scope
 	}
+	return ui.SourceListItem{Title: conv.Title, Subtitle: detail, Busy: a.running(conv), Menu: func(m *ui.Menu) {
+		m.Item("Copy Conversation").Icon(menuIcon("doc.on.doc")).OnClick(func() {
+			ui.Current().WriteClipboard(conv.text())
+		})
+		m.Separator()
+		m.Item("Delete Conversation").Icon(menuIcon("trash")).OnClick(a.do(func() { a.deleteConversation(conv) }))
+	}}
 }
 
 // text is the conversation as copied: its requests and answers.
@@ -320,76 +314,76 @@ const transcriptWidth = 720
 // conversationPane is the conversation in place of the diffs, as Xcode
 // shows one in its editor: the requests and Codex's answers in a column
 // to read, and under them, floating, the field to follow up with.
-func (a *app) conversationPane(c *ui.Context, conv *conversation) {
-	t := c.Theme()
-	jumpBar(c, conv.Title, "", mutedDetail(c, conv.Scope), func() {
-		ui.Scroll(c.Key("transcript:" + conv.ID)).Grow(1).FillWidth().MinHeight(0).Children(func() {
-			ui.Row(c).FillWidth().Justify(ui.Center).Padding(t.Space(6), t.Space(6), t.Space(4), t.Space(6)).Children(func() {
-				ui.Column(c).Grow(1).MaxWidth(transcriptWidth).Gap(t.Space(6)).Children(func() {
-					for i, tn := range conv.Turns {
-						ui.Column(c).Key(i).FillWidth().Gap(t.Space(3)).Children(func() { a.turnView(c, conv, tn) })
-					}
+func (a *app) conversationPane(conv *conversation) {
+	scope := on(a, func() string { return conv.Scope })
+	jumpBar(on(a, func() string { return conv.Title }), noPage, func() { mutedDetail(scope) }, func() {
+		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(sp(6), sp(6), sp(4), sp(6))).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MaxWidth(transcriptWidth), s.Gap(sp(6))).Children(func() {
+					ui.For(on(a, func() []*turn { return slices.Clone(conv.Turns) }), func(tn *turn) *turn { return tn }, func(tn *turn) {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(sp(3))).Children(func() { a.turnView(conv, tn) })
+					})
 				})
 			})
 		})
-		a.composer(c, conv)
+		a.composer(conv)
 	})
 }
 
 // turnView is a request, in a bubble at the end as the user's, and
 // Codex's answer under it, plain on the page, or its stage as it works.
-func (a *app) turnView(c *ui.Context, conv *conversation, tn *turn) {
-	t := c.Theme()
-	services := c.Services()
-	ui.Row(c).FillWidth().Justify(ui.End).PaddingStart(t.Space(16)).Children(func() {
-		ui.Box(c).Shrink(1).MinWidth(0).Padding(t.Space(2), t.Space(3.5)).Radius(18).Background(t.Text.Alpha(0.08)).Children(func() {
-			ui.Text(c, tn.Request).Selectable()
+func (a *app) turnView(conv *conversation, tn *turn) {
+	ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.PaddingStart(sp(16))).Children(func() {
+		ui.Box().Style(s.Shrink(1), s.MinWidth(0), s.Padding(sp(2), sp(3.5)), s.Radius(18), s.Background(s.Palette.Text.Alpha(0.08))).Children(func() {
+			ui.Text(tn.Request).Selectable()
 		})
 	})
-	switch {
-	case !tn.done():
+	a.when(tn.done, func() { a.answered(conv, tn) }, func() {
 		// What Codex wrote so far, as it streams, over what it does now.
-		if tn.partial != "" {
-			a.answerView(c, tn.partial)
-		}
-		phase := a.answer.phase
-		if a.review.conv == conv {
-			phase = a.review.phase
-		}
-		if phase == "" {
-			phase = "Thinking…"
-		}
-		stage := ui.Row(c).Gap(t.Space(2)).AlignItems(ui.Center).Children(func() {
-			ui.Spinner(c).Size(12, 12)
-			ui.Text(c, phase).TextColor(t.TextMuted)
+		partial := on(a, func() string { return tn.partial })
+		ui.Show(func() bool { return partial() != "" }, func() { a.answerView(partial) })
+		stage := ui.Row().Style(s.Gap(sp(2)), s.Align(s.Center)).Children(func() {
+			ui.Spinner().Style(s.Width(12), s.Height(12))
+			ui.Text(on(a, func() string {
+				phase := a.answer.phase
+				if a.review.conv == conv {
+					phase = a.review.phase
+				}
+				return cmp.Or(phase, "Thinking…")
+			})).Style(s.TextColor(s.Palette.TextMuted))
 		})
 		// The transcript follows the answer as it grows, gliding as it
 		// comes.
-		if n := len(tn.partial) + 1; n != a.streamed {
-			a.streamed = n
+		ui.Watch(func() int { return len(partial()) }, func(_, _ int) {
 			stage.ScrollIntoView(ui.ScrollIntoViewOptions{Animation: &ui.Smooth})
-		}
-		return
+		})
+	})
+}
+
+// answered is what Codex answered a request with, and what it offers to
+// do with it.
+func (a *app) answered(conv *conversation, tn *turn) {
+	switch {
 	case tn.Review != nil:
-		reviewView(c, tn.Review)
+		reviewView(tn.Review)
 	case tn.Answer != "":
-		a.answerView(c, tn.Answer)
+		a.answerView(func() string { return tn.Answer })
 	}
 	// An error after what Codex wrote before it, if anything.
 	if tn.Err != "" {
-		ui.Row(c).Gap(t.Space(2)).AlignItems(ui.Start).Children(func() {
-			warningIcon.show(c, 16).Shrink(0).TextColor(system(c, systemOrange))
-			ui.Text(c, tn.Err).TextColor(t.TextMuted).Selectable().Grow(1).MinWidth(0)
+		ui.Row().Style(s.Gap(sp(2)), s.Align(s.Start)).Children(func() {
+			warningIcon.show(16).Style(s.NoShrink(true), textColor(systemOrange))
+			ui.Text(tn.Err).Style(s.TextColor(s.Palette.TextMuted), s.Grow(1), s.MinWidth(0)).Selectable()
 		})
 	}
 	// Under the answer, its actions, as symbols, muted until pointed at.
-	ui.Row(c).Gap(t.Space(1)).Children(func() {
-		b := ui.ButtonBase(c.Key("copy")).Size(26, 26).Radius(t.Radius).AlignItems(ui.Center).Justify(ui.Center).
-			Label("Copy").Tooltip("Copy").TextColor(t.TextMuted)
-		flat(b, t, false)
-		b.Children(func() { copyIcon.show(c, 15) })
+	ui.Row().Style(s.Gap(sp(1))).Children(func() {
+		b := ui.ButtonBase().Style(s.Width(26), s.Height(26), s.Radius(radius), s.Align(s.Center), s.Justify(s.Center), s.TextColor(s.Palette.TextMuted)).Label("Copy").Tooltip("Copy")
+		flat(b, nil)
+		b.Children(func() { copyIcon.show(15) })
 		b.OnClick(func() {
-			services.WriteClipboard(tn.text(conv.Scope))
+			c := ui.Current()
+			c.WriteClipboard(tn.text(conv.Scope))
 			c.Toast("Copied")
 		})
 	})
@@ -398,12 +392,15 @@ func (a *app) turnView(c *ui.Context, conv *conversation, tn *turn) {
 // answerView is an answer of Codex's in its conversation, as its
 // Markdown reads: code naming a file of the repository, as
 // `internal/app/diffs.go:480`, links to it, at its line.
-func (a *app) answerView(c *ui.Context, text string) {
+func (a *app) answerView(text func() string) {
 	if a.answerMarkdown == nil {
 		a.answerMarkdown = &markdown.Options{Theme: &markdown.Theme{CodeFont: monoFamily}, WrapCode: true,
-			CodeLink: a.codeLink, OnLink: a.hoverLink}
+			CodeLink: a.codeLink, OnLink: func(url string) {
+				a.hoverLink(url)
+				a.changed()
+			}}
 	}
-	markdown.View(c, text, a.answerMarkdown)
+	markdown.View(text, a.answerMarkdown)
 }
 
 // codeLink is where code in an answer goes: a file of the repository it
@@ -451,23 +448,21 @@ func fileLink(repo, code string) string {
 
 // reviewView is a review in its conversation: the verdict beside its
 // symbol, the summary, and the findings, each a card.
-func reviewView(c *ui.Context, r *review.Result) {
-	t := c.Theme()
-	glyph, tint := checkCircleIcon, system(c, systemGreen)
+func reviewView(r *review.Result) {
+	glyph, tint := checkCircleIcon, systemGreen
 	if r.Verdict == "failed" {
-		glyph, tint = warningIcon, system(c, systemOrange)
+		glyph, tint = warningIcon, systemOrange
 	}
-	ui.Row(c).Gap(t.Space(2)).AlignItems(ui.Center).Children(func() {
-		glyph.show(c, 18).TextColor(tint)
-		ui.Text(c, reviewHeading(r)).FontWeight(600).FontSize(fontSize + 1)
+	ui.Row().Style(s.Gap(sp(2)), s.Align(s.Center)).Children(func() {
+		glyph.show(18).Style(textColor(tint))
+		ui.Text(reviewHeading(r)).Style(s.FontWeight(600), s.FontSize(fontSize+1))
 	})
-	ui.Text(c, r.Summary).Selectable()
-	for i, f := range r.Findings {
-		ui.Column(c).Key(i).FillWidth().Gap(t.Space(1)).Padding(t.Space(3)).Radius(10).Background(t.Text.Alpha(0.04)).
-			Border(1, t.Text.Alpha(0.06)).Children(func() {
-			ui.Text(c, findingTitle(f)).FontWeight(600).Selectable()
-			ui.Text(c, fmt.Sprintf("%s:%d", f.Path, f.Line)).Font(monoFamily).FontSize(smallSize).TextColor(t.TextMuted).Selectable()
-			ui.Text(c, f.Body).Selectable()
+	ui.Text(r.Summary).Selectable()
+	for _, f := range r.Findings {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(sp(1)), s.Padding(sp(3)), s.Radius(10), s.Background(s.Palette.Text.Alpha(0.04)), s.BorderWidth(1), s.BorderColor(s.Palette.Text.Alpha(0.06))).Children(func() {
+			ui.Text(findingTitle(f)).Style(s.FontWeight(600)).Selectable()
+			ui.Textf("%s:%d", f.Path, f.Line).Style(s.Font(monoFamily), s.FontSize(smallSize), s.TextColor(s.Palette.TextMuted)).Selectable()
+			ui.Text(f.Body).Selectable()
 		})
 	}
 }
@@ -477,47 +472,34 @@ func reviewView(c *ui.Context, r *review.Result) {
 // the templates, where the conversation is new, what it is of, and the
 // round button sending it, or stopping Codex where it works. Return
 // sends and Shift-Return breaks the line.
-func (a *app) composer(c *ui.Context, conv *conversation) {
-	t := c.Theme()
-	draft := len(conv.Turns) == 0
-	placeholder, scope := "Reply to Codex", conv.Scope
-	if draft {
-		placeholder = "New conversation with Codex"
-		scope = scopeDetail(&a.compose, a)
-	}
-	ui.Row(c).Shrink(0).FillWidth().Justify(ui.Center).Padding(0, t.Space(6), t.Space(4), t.Space(6)).Children(func() {
-		box := ui.Column(c).Grow(1).MaxWidth(transcriptWidth).Gap(t.Space(2)).Padding(t.Space(3), t.Space(3), t.Space(2.5), t.Space(4)).
-			Radius(18).Background(t.Surface).Border(1, t.Border).Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.12))
+func (a *app) composer(conv *conversation) {
+	draft := on(a, func() bool { return len(conv.Turns) == 0 })
+	send := func() { a.send(conv) }
+	ui.Row().Style(s.NoShrink(true), s.Width(s.Fill), s.Justify(s.Center), s.Padding(0, sp(6), sp(4), sp(6))).Children(func() {
+		box := ui.Column().Style(s.Grow(1), s.MaxWidth(transcriptWidth), s.Gap(sp(2)), s.Padding(sp(3), sp(3), sp(2.5), sp(4)), s.Radius(18), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Shadow(s.BoxShadow{X: 0, Y: 4, Blur: 16, Spread: 0, Color: s.RGBA(0, 0, 0, 0.12)}))
 		box.Children(func() {
-			field := ui.TextAreaBase(c.Key("message"), &a.reply).Bind(&a.replyField).FillWidth().MinHeight(22).MaxHeight(200).
-				Placeholder(placeholder).Label("Message")
-			field.OnTextKey(func(k ui.TextKey) bool {
-				if k.Key != ui.KeyEnter || k.Mods != 0 {
-					return false
+			a.requestField(&a.compose, &a.reply, send).Placeholder(func() string {
+				if draft() {
+					return "New conversation with Codex"
 				}
-				a.send(conv)
-				return true
-			})
-			if field.Changed() && strings.TrimSpace(a.reply) == "" {
-				a.compose.template = -1
-			}
-			if a.compose.focus {
-				a.compose.focus = false
-				a.replyField.Focus(c)
-			}
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(t.Space(2)).Children(func() {
-				if draft {
-					templatesButton(c, &a.compose, &a.reply)
-				}
-				ui.Text(c, scope).FontSize(smallSize).TextColor(t.TextMuted).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-				if a.running(conv) {
-					stopButton(c, func() {
+				return "Reply to Codex"
+			}).Style(s.Width(s.Fill), s.MinHeight(22), s.MaxHeight(200)).Label("Message")
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(sp(2))).Children(func() {
+				ui.Show(draft, func() { a.templatesButton(&a.compose, &a.reply) })
+				ui.Text(on(a, func() string {
+					if draft() {
+						return scopeDetail(&a.compose, a)
+					}
+					return conv.Scope
+				})).Style(s.FontSize(smallSize), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0))
+				a.when(func() bool { return a.running(conv) }, func() {
+					stopButton(a.do(func() {
 						a.answer.stop()
 						a.review.stop()
-					})
-					return
-				}
-				sendButton(c, "send", "Send Message", a.canSend(conv), func() { a.send(conv) })
+					}))
+				}, func() {
+					sendButton("Send Message", on(a, func() bool { return a.canSend(conv) }), a.do(send))
+				})
 			})
 		})
 	})
@@ -525,23 +507,20 @@ func (a *app) composer(c *ui.Context, conv *conversation) {
 
 // stopButton is the round button stopping Codex, in place of Send while
 // it works.
-func stopButton(c *ui.Context, stop func()) {
-	t := c.Theme()
-	b := ui.ButtonBase(c.Key("reply-stop")).Shrink(0).Size(28, 28).Radius(14).Label("Stop").Tooltip("Stop").
-		AlignItems(ui.Center).Justify(ui.Center).Background(t.Text).TextColor(t.Background).OnClick(stop)
-	b.Children(func() { stopIcon.show(c, 12) })
+func stopButton(stop func()) {
+	b := ui.ButtonBase().Style(s.NoShrink(true), s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center), s.Background(s.Palette.Text), s.TextColor(s.Palette.Background)).Label("Stop").Tooltip("Stop").
+		OnClick(stop)
+	b.Children(func() { stopIcon.show(12) })
 }
 
 // sendButton is the round button sending a request, the accent's while
 // it can.
-func sendButton(c *ui.Context, key, label string, can bool, send func()) {
-	t := c.Theme()
-	b := ui.ButtonBase(c.Key(key)).Shrink(0).Size(28, 28).Radius(14).Label(label).Tooltip(label).
-		Disabled(!can).AlignItems(ui.Center).Justify(ui.Center).OnClick(send)
-	if can {
-		b.Background(t.Accent).TextColor(t.AccentText)
-	} else {
-		b.Background(t.Text.Alpha(0.08)).TextColor(t.TextMuted)
-	}
-	b.Children(func() { sendIcon.show(c, 14) })
+func sendButton(label string, can func() bool, send func()) {
+	b := ui.ButtonBase().Style(s.NoShrink(true), s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center), s.Dynamic(func() s.Attr {
+		if can() {
+			return s.Of(s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText))
+		}
+		return s.Of(s.Background(s.Palette.Text.Alpha(0.08)), s.TextColor(s.Palette.TextMuted))
+	})).Label(label).Tooltip(label).Disabled(func() bool { return !can() }).OnClick(send)
+	b.Children(func() { sendIcon.show(14) })
 }

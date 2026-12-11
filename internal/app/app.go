@@ -21,7 +21,8 @@ import (
 	"peek/internal/review"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/updater/native"
+	"github.com/egoist/mygo/plugins/updater"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -61,36 +62,37 @@ type app struct {
 	answerMarkdown *markdown.Options
 	codeLinks      map[string]string
 	checksOpen     map[string]bool
-	// inline runs loads on the UI thread, as tests and snapshots want,
-	// and redraw asks for the frame a window's Update would draw then.
-	// Those a pass starts wait in published for the next, as a window's
-	// Update comes between passes, not within one.
-	inline, redraw, building bool
-	published                []func()
-	err                      string
-	push                     pushState
-	canPush                  bool   // work tree changes or commits not yet pushed
-	dirty                    int    // the files the work tree changes, as last read
-	behind                   int    // the upstream's commits, as fetched, the branch has not
-	upstream                 string // the upstream's name, where the branch is behind it
-	fetchedAt                time.Time
-	pull                     pullState
-	review                   reviewState
-	answer                   answerState
-	ask                      askState    // the popover's
-	compose                  askState    // a new conversation's field's
-	lastCodex                codexResult // which result came last
+	// rev counts the changes of the state, which the views reading it
+	// follow (changed); the projects of a window share one. shown tells
+	// that the window shows the project, and syncing that the changes are
+	// being followed, syncAgain that they made more.
+	rev                       *ui.Signal[int]
+	shown, syncing, syncAgain bool
+	// inline runs loads on the UI thread, as tests and snapshots want, and
+	// publishes them at once, or with holding, as tests ask, in held.
+	inline, holding bool
+	held            []func()
+	err             string
+	push            pushState
+	canPush         bool   // work tree changes or commits not yet pushed
+	dirty           int    // the files the work tree changes, as last read
+	behind          int    // the upstream's commits, as fetched, the branch has not
+	upstream        string // the upstream's name, where the branch is behind it
+	fetchedAt       time.Time
+	pull            pullState
+	review          reviewState
+	answer          answerState
+	ask             askState    // the popover's
+	compose         askState    // a new conversation's field's
+	lastCodex       codexResult // which result came last
 	// conversations are those with Codex about the repository, newest
 	// first, kept in convFile; convRow is the one chosen, and navigator
 	// which the sidebar lists, the files or the conversations.
 	conversations []*conversation
-	convList      ui.OutlineState[*conversation]
 	convRow       int
 	convFile      string
 	navigator     int
-	reply         string    // the request to follow up with
-	streamed      int       // how much of the answer streaming the transcript followed
-	replyField    ui.Handle // its field
+	reply         string // the request to follow up with
 	// reviewSource is what a review is of where the work tree or a commit
 	// shows: the uncommitted changes, else the commits not pushed yet.
 	reviewSource    review.Snapshot
@@ -98,23 +100,22 @@ type app struct {
 	// branchReview is what it is of where the branch's changes show.
 	branchReview review.Snapshot
 	switcher     switcherState
-	// theme is this pass's, listTheme the one of lists with the keyboard
-	// focus and inactiveTheme the one of lists without it.
-	theme, listTheme, inactiveTheme *ui.Theme
-	titleButton                     ui.Handle // the project's name, under which the projects list
-	endTools                        ui.Handle // the controls at the end of the text's toolbar
-	endWidth                        float32   // their width, as last laid out
-	alert                           alertState
-	confirming                      confirmState
-	discarding                      bool // the changes are being discarded
-	removingWorktrees               bool // worktrees are being listed or removed
-	worktreeProgress                worktreeProgress
+	// now is the window's clock, for what its bindings show of it.
+	now               func() time.Time
+	theme             *ui.Memo[*ui.Theme] // the window's (windowTheme)
+	alert             alertState
+	confirming        confirmState
+	discarding        bool // the changes are being discarded
+	removingWorktrees bool // worktrees are being listed or removed
+	worktreeProgress  worktreeProgress
 	// shot is the view the app is to open at, for screenshots, nil for
 	// none or once it is shown.
 	shot *shot
-	// nativeBar tells that AppKit's toolbar shows this pass (nativeToolbar),
-	// over the room the columns leave it.
+	// nativeBar tells that AppKit's toolbar shows (nativeToolbar), over the
+	// room the columns leave it, and columns are the widths its split view
+	// shows them at (columnWidths).
 	nativeBar bool
+	columns   *ui.Signal[[3]float32]
 	// The windows of AppKit's own the sheets and the switcher show in.
 	switcherPopover, askPopoverWin child
 
@@ -124,14 +125,13 @@ type app struct {
 	// narrowing hid, which its widening shows again.
 	collapsedHistory, collapsedTree bool
 	// historyShown and treeShown are how far the columns show, from 0 to
-	// 1, as they slide in and out (reveal).
-	historyShown, treeShown float32
+	// 1, as they slide in and out, where the columns are the view's.
+	historyShown, treeShown *ui.Animated
 	fitWidth                float32 // the window's width fit last
 	mode                    int
-	modeChoice              int // the mode switch's, which setMode follows
 
 	commits    []git.Commit
-	commitList ui.OutlineState[string] // by hash, "" the work tree
+	commitList *ui.SourceListElement[string, string] // by hash, "" the work tree
 	// pictures are the avatars and badges of the history's rows, drawn
 	// for its list, by what they show.
 	pictures  map[string]*image.RGBA
@@ -157,16 +157,21 @@ type app struct {
 	// row's badges count each time the sidebar asks for it.
 	groupDiffs map[string][]*fileDiff
 	diffGen    int // counts the lists of diffs, to drop stale loads
-	diffList   ui.ListState
-	read       map[string]bool // diffs marked read or not, by commit and path
+	// diffList is the list showing the diffs, nil for none, diffScroll
+	// where it is, which it keeps as another mode shows, and diffPending
+	// the row to scroll to once it shows, -1 for none.
+	diffList    *ui.ListElement[diffItem, diffRowKey]
+	diffScroll  *ui.ScrollState
+	diffPending int
+	read        map[string]bool // diffs marked read or not, by commit and path
 	// scrollTarget is the file the diffs scroll to for the tree, -1 once
 	// there; settledFirst the first row then, until the user scrolls.
 	scrollTarget, settledFirst int
 	split                      bool                  // the diffs side by side
 	change                     changeMark            // the change Next and Previous Change went to last
 	comments                   map[string][]*comment // the user's comments on lines, by commit and path
-	diffWidth                  float32               // the diffs' column's, for their annotations
-	frames                     int                   // counts the frames, for what waits for the next
+	// diffWidth is the width of the diffs' column, for their annotations.
+	diffWidth func() float32
 
 	// Files mode.
 	allTree            pathTree
@@ -195,6 +200,10 @@ type app struct {
 func newApp(repo string) *app {
 	return &app{
 		repo:         repo,
+		rev:          ui.NewSignal(0),
+		columns:      ui.NewSignal([3]float32{}),
+		diffScroll:   ui.NewScrollState(),
+		diffPending:  -1,
 		showHistory:  true,
 		showTree:     true,
 		historyWidth: 360,
@@ -227,133 +236,156 @@ const (
 	codeSize  = 12
 )
 
-// themed sets this pass's theme: the system's, its text at the app's size
-// as the user scales it, and the theme of lists without the focus.
-func (a *app) themed(c *ui.Context) {
-	t := c.Theme() // a copy for this pass
-	xcodeGrays(t, c.Preferences().HighContrast)
-	t.FontSize = fontSize * c.Preferences().TextScale
-	unhovered(t)
-	c.SetTheme(t)
-	// Rows show nothing under the pointer, as AppKit's tables and outlines.
-	list := *t
-	list.SurfaceHover = ui.Transparent
-	inactive := list
-	inactive.Accent = t.Text.Alpha(0.12)
-	if t.Dark {
-		inactive.Accent = t.Text.Alpha(0.17)
-	}
-	inactive.AccentText = t.Text
-	a.theme, a.listTheme, a.inactiveTheme = t, &list, &inactive
-}
+// columnSlide is how the columns and the terminal slide in and out as
+// they show and hide, as Xcode's navigator and inspector do, at once where
+// the desktop asks for less motion.
+var columnSlide = ui.Animation{Duration: 250 * time.Millisecond, Ease: ui.EaseInOut}
 
-func (a *app) view(c *ui.Context) {
-	for len(a.published) > 0 {
-		publish := a.published[0]
-		a.published = a.published[1:]
-		publish()
+// view is the project's, the window's whole content.
+func (a *app) view() {
+	c := ui.Current()
+	if a.openURL == nil {
+		a.openURL = c.OpenURL
 	}
-	a.building = true
-	defer func() { a.building = false }()
-	a.frames++
-	a.themed(c)
+	a.shown, a.now = true, c.Now
+	ui.OnCleanup(func() { a.shown = false })
+	a.theme = windowTheme()
 	// The shortcuts are the menu bar's (viewMenu, repositoryMenu), as it
 	// holds every command of a Mac app.
+
+	ui.Watch(func() float32 { return c.Size().Get().Width }, func(width, _ float32) {
+		a.fit(width)
+		a.changed() // which loads what shows first
+	})
+	for _, tree := range []*pathTree{&a.changeTree, &a.allTree} {
+		ui.Watch(tree.sel.Get, func(p, was string) {
+			if p != was {
+				a.changed()
+			}
+		})
+	}
+	a.followSeconds()
+	a.followShipped()
+	a.followShot()
 
 	// Each column has its part of the toolbar, which the dividers between
 	// them run through, as AppKit splits a toolbar along a split view. The
 	// tree and the text keep their places whichever mode shows, the
-	// history at the end, as an inspector. The toolbar changes the state
-	// in actions, after the pass, so that all of the pass sees the same.
-	a.fit(c.Size())
-	a.treeShown = a.reveal(c, "tree", a.showTree)
-	a.historyShown = a.reveal(c, "history", a.showHistory)
-	a.nativeBar = a.nativeToolbar(c)
-	// Under AppKit's toolbar, the columns are its split view's, which the
-	// user drags and which slides them in and out: they show at its
-	// widths.
-	split := a.columnWidths()
-	if split != nil {
-		a.treeShown, a.historyShown = shown(split[0], a.treeWidth), shown(split[2], a.historyWidth)
+	// history at the end, as an inspector. Under AppKit's toolbar, the
+	// columns are its split view's, which the user drags and which slides
+	// them in and out: they show at its widths.
+	a.nativeBar = a.nativeToolbar()
+	slide := func(shown *bool) *ui.Animated {
+		return ui.AnimateTo(on(a, func() float32 {
+			if *shown {
+				return 1
+			}
+			return 0
+		}), columnSlide)
 	}
-	tree, history := a.treeShown > 0, a.historyShown > 0
-	treeWidth, historyWidth := sliding(&a.treeWidth, a.treeShown), sliding(&a.historyWidth, a.historyShown)
-	if split != nil {
-		tw, hw := float32(split[0]), float32(split[2])
-		treeWidth, historyWidth = &tw, &hw
+	var tree, history func() float32
+	if a.nativeBar {
+		tree = func() float32 { return a.columns.Get()[0] }
+		history = func() float32 { return a.columns.Get()[2] }
+	} else {
+		a.treeShown, a.historyShown = slide(&a.showTree), slide(&a.showHistory)
+		tree = on(a, func() float32 { return a.treeWidth * a.treeShown.Get() })
+		history = on(a, func() float32 { return a.historyWidth * a.historyShown.Get() })
 	}
-	a.diffWidth, _ = c.Size()
-	if tree {
-		a.diffWidth -= *treeWidth
+	a.diffWidth = func() float32 { return c.Size().Get().Width - tree() - history() }
+
+	// Over the window's material the sidebar shows it, and the other
+	// columns draw their own backgrounds, as AppKit's source lists do.
+	background := func() style.Color {
+		if c.Vibrancy().Get() {
+			return style.Transparent
+		}
+		return style.Palette.Background
 	}
-	if history {
-		a.diffWidth -= *historyWidth
+	c.Root().Style(style.Background(background))
+	ui.Themed(a.theme).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(background)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.column(tree, &a.treeWidth, true, a.treePane)
+			ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill), style.Background(style.Palette.Background)).Children(func() {
+				// The toolbar's room over the text in its band, as the jump
+				// bar under it, as Xcode's editor's.
+				ui.Column().Style(style.NoShrink(true), style.Width(style.Fill), style.Background(chromeColor())).Children(func() {
+					a.toolbar(func() bool { return tree() <= 0 }, func() bool { return history() <= 0 })
+				})
+				a.withTerminal(func() {
+					part(a, func() *conversation { return a.shownConversation() }, func(conv *conversation) {
+						if conv != nil {
+							a.conversationPane(conv)
+							return
+						}
+						part(a, func() int { return a.mode }, func(mode int) {
+							if mode == modeFiles {
+								a.codePane()
+							} else {
+								a.diffPane()
+							}
+						})
+					})
+				})
+			})
+			a.column(history, &a.historyWidth, false, a.history)
+		})
+		a.askPopover()
+		a.branchSwitcher()
+		a.alerts()
+		a.confirmations()
+		a.worktreeProgressSheet()
+	})
+}
+
+// column is a side column, at the window's start or its end, as wide as
+// at tells: of *width while it shows in full, and a part of it while it
+// slides, its pane at its full width against the text, so that it slides
+// past the window's edge rather than squeezes. Where the columns are the
+// view's, the line between it and the text drags.
+func (a *app) column(at func() float32, width *float32, start bool, pane func()) {
+	edge := style.InsetStart(0)
+	if start {
+		edge = style.InsetEnd(0)
 	}
-	content := func() {
-		ui.Column(c).Fill().Background(a.theme.Background).Children(func() {
-			// The toolbar's room over the text in its band, as the jump
-			// bar under it, as Xcode's editor's.
-			ui.Column(c).Shrink(0).FillWidth().Background(chromeColor(a.theme)).Children(func() { a.toolbar(c, !tree, !history) })
-			a.withTerminal(c, func() {
-				switch conv := a.shownConversation(); {
-				case conv != nil:
-					a.conversationPane(c, conv)
-				case a.mode == modeFiles:
-					a.codePane(c)
+	ui.Show(func() bool { return at() > 0 }, func() {
+		if !start && !a.nativeBar {
+			a.columnDivider(width, -1)
+		}
+		ui.Column().Style(style.Width(at), style.NoShrink(true), style.Height(style.Fill), style.Overflow(style.Clip)).Children(func() {
+			ui.Column().Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), edge, style.Width(on(a, func() float32 { return *width }))).Children(pane)
+		})
+		if start && !a.nativeBar {
+			a.columnDivider(width, 1)
+		}
+	})
+}
+
+// minColumn is the narrowest a side column drags to.
+const minColumn = 160
+
+// columnDivider is the line at the edge of a column, which the pointer
+// drags: to widen it, the way of grows.
+func (a *app) columnDivider(width *float32, grows float32) {
+	var from, was float32
+	held := false
+	ui.Box().Style(style.Width(1), style.NoShrink(true), style.Height(style.Fill), style.Background(style.Palette.Border)).Children(func() {
+		ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(-2), style.Width(5), style.Cursor(style.CursorResizeEW)).
+			OnPointer(func(ev ui.PointerEvent) {
+				switch ev.Kind {
+				case ui.PointerPress:
+					held = ev.Button == 0
+					from, was = ev.Window.X, *width
+				case ui.PointerMove:
+					if held {
+						*width = max(was+(ev.Window.X-from)*grows, minColumn)
+						a.changed()
+					}
 				default:
-					a.diffPane(c)
+					held = false
 				}
 			})
-		})
-	}
-	if split != nil {
-		ui.Row(c).Fill().Children(func() {
-			if tree {
-				ui.Column(c).Width(*treeWidth).Shrink(0).FillHeight().Clip().
-					Children(slide(c, a.treeWidth, a.themedPane(c, func() { a.treePane(c) })))
-			}
-			ui.Column(c).Grow(1).MinWidth(0).FillHeight().Children(a.themedPane(c, content))
-			if history {
-				ui.Column(c).Width(*historyWidth).Shrink(0).FillHeight().Clip().
-					Children(slideStart(c, a.historyWidth, a.themedPane(c, func() { a.history(c) })))
-			}
-		})
-	}
-	rest := func() {
-		if tree {
-			a.lineless(c, func() {
-				ui.Split(c, treeWidth, slide(c, a.treeWidth, a.themedPane(c, func() { a.treePane(c) })), a.themedPane(c, content)).Fill()
-			})
-		} else {
-			content()
-		}
-	}
-	switch {
-	case split != nil:
-	case history:
-		a.lineless(c, func() {
-			endSplit(c, historyWidth, a.historyWidth, a.themedPane(c, func() { a.history(c) }), a.themedPane(c, rest)).Fill()
-		})
-	default:
-		rest()
-	}
-	a.askPopover(c)
-	a.branchSwitcher(c)
-	a.alerts(c)
-	a.confirmations(c)
-	a.worktreeProgressSheet(c)
-	a.sync(c)
-	// Over the window's material the sidebar shows it, and the other
-	// columns draw their own backgrounds, as AppKit's source lists do: the
-	// root clear once the pass is built, as SetTheme, which the lists'
-	// themes call (withFocus), gives it the theme's background again.
-	if c.Vibrancy() {
-		c.Root().Background(ui.Transparent)
-	}
-	if a.redraw {
-		a.redraw = false
-		c.Services().Invalidate()
-	}
+	})
 }
 
 // minContent is the narrowest the text gets beside the side columns,
@@ -364,7 +396,7 @@ const minContent = 480
 // for them beside the text, and shows them again as it widens, as AppKit's
 // split views collapse their sidebars as the window narrows. It acts as
 // the width changes alone, so that a column shown or widened stays.
-func (a *app) fit(width, _ float32) {
+func (a *app) fit(width float32) {
 	if width == a.fitWidth {
 		return
 	}
@@ -393,120 +425,10 @@ func (a *app) fit(width, _ float32) {
 	}
 }
 
-// reveal is how far the column on shows, which slides in and out as it
-// shows and hides, as Xcode's navigator and inspector do, at once where
-// the desktop asks for less motion. A project the window shows anew
-// starts with its columns as they are.
-func (a *app) reveal(c *ui.Context, column string, on bool) float32 {
-	var to float32
-	if on {
-		to = 1
-	}
-	return c.Root().AnimateWith(columnKey{a, column}, to, 250*time.Millisecond, ui.EaseInOut)
-}
-
-// columnKey tells apart the columns' animations, by project.
-type columnKey struct {
-	a      *app
-	column string
-}
-
-// sliding is the width a column shows at, of *width while it shows in
-// full, for its divider's drags to change, and a part of it while it
-// slides.
-func sliding(width *float32, shown float32) *float32 {
-	if shown >= 1 {
-		return width
-	}
-	w := *width * shown
-	return &w
-}
-
-// columnWidths returns the widths the columns of AppKit's split view
-// show at, the sidebar's, the text's and the history's: nil without it.
-func (a *app) columnWidths() []float64 {
-	if !a.nativeBar {
-		return nil
-	}
-	widths := a.win.ToolbarColumnWidths()
-	if len(widths) != 3 {
-		return nil
-	}
-	return widths
-}
-
-// shown is how far a column of the split view shows, of its width.
-func shown(at float64, width float32) float32 {
-	if width <= 0 {
-		return 0
-	}
-	return min(float32(at)/width, 1)
-}
-
-// slideStart is slide for a column at the end, its pane against the
-// divider at its start.
-func slideStart(c *ui.Context, width float32, build func()) func() {
-	return func() {
-		ui.Column(c).Absolute().Top(0).Bottom(0).Start(0).Width(width).Children(build)
-	}
-}
-
-// slide builds a column's pane at its full width, against the divider,
-// so that it slides past the window's edge as its split narrows it,
-// rather than squeezing.
-func slide(c *ui.Context, width float32, build func()) func() {
-	return func() {
-		ui.Column(c).Absolute().Top(0).Bottom(0).End(0).Width(width).Children(build)
-	}
-}
-
 // toggle shows or hides a column as the user asks, which the window's
 // resizing then leaves as it is.
 func (a *app) toggle(on, collapsed *bool) {
 	*on, *collapsed = !*on, false
-}
-
-// lineless builds splits whose dividers draw no line under AppKit's
-// toolbar, as Xcode's navigator and inspector meet the editor: the
-// columns' colors part them. Their panes take the window's theme again
-// (themedPane).
-func (a *app) lineless(c *ui.Context, build func()) {
-	if !a.nativeBar {
-		build()
-		return
-	}
-	bare := *a.theme
-	bare.Border = ui.Transparent
-	c.SetTheme(&bare)
-	build()
-	c.SetTheme(a.theme)
-}
-
-// themedPane builds a pane of a split in the window's theme.
-func (a *app) themedPane(c *ui.Context, build func()) func() {
-	return func() {
-		c.SetTheme(a.theme)
-		build()
-	}
-}
-
-// endSplit is Split with end at the end, *size its width, as a window's
-// inspector keeps its width while the window resizes: a Split laid out
-// the other way round, its panes the window's way, end built full wide
-// (slide).
-func endSplit(c *ui.Context, size *float32, full float32, end, rest func()) ui.Element {
-	dir, flipped := c.Direction(), ui.RightToLeft
-	if dir == ui.RightToLeft {
-		flipped = ui.LeftToRight
-	}
-	pane := func(build func()) func() {
-		return func() { ui.Column(c).Fill().Direction(dir).Children(build) }
-	}
-	// The direction is the Split's before it builds its divider, whose
-	// drags follow it.
-	return ui.Row(c).Direction(flipped).Children(func() {
-		ui.Split(c, size, slide(c, full, pane(end)), pane(rest)).Fill()
-	})
 }
 
 // toolbarPart is the part of the window's toolbar over a column: a row of
@@ -517,233 +439,238 @@ func endSplit(c *ui.Context, size *float32, full float32, end, rest func()) ui.E
 // names, which their toolbar would put in its overflow menu for want of
 // room, are out of them, to be cut short. Under AppKit's toolbar, it is
 // the room the toolbar takes, which shows the column's background.
-func (a *app) toolbarPart(c *ui.Context, start, end bool, build func()) {
-	t := c.Theme()
-	bar := c.TitleBar()
+func (a *app) toolbarPart(start, end func() bool, build func()) {
+	c := ui.Current()
 	if a.nativeBar {
 		// Its room drags the window, and a double click zooms it, as the
 		// toolbar's own does, where no item is.
-		ui.Box(c).Height(max(bar.Height, titleBarHeight)).Shrink(0).FillWidth().DragWindow()
+		ui.Box().Style(style.Height(func() float32 { return max(c.TitleBar().Get().Height, titleBarHeight) }), style.NoShrink(true), style.Width(style.Fill)).DragWindow()
 		return
 	}
-	left, right := t.Space(2), t.Space(2)
-	if start {
-		left += bar.Left
-	}
-	if end {
-		right += bar.Right
-	}
-	ui.Row(c).Height(titleBarHeight).Shrink(0).FillWidth().AlignItems(ui.Center).
-		Padding(0, right, 0, left).Gap(t.Space(1)).DragWindow().Children(build)
+	ui.Row().Style(style.Height(titleBarHeight), style.NoShrink(true), style.Width(style.Fill), style.Align(style.Center), style.Padding(func() style.Edges {
+		bar, left, right := c.TitleBar().Get(), sp(2), sp(2)
+		if start() {
+			left += bar.Left
+		}
+		if end() {
+			right += bar.Right
+		}
+		return style.Edges{Left: left, Right: right}
+	}), style.Gap(sp(1))).DragWindow().Children(build)
 }
+
+// always and never are toolbarPart's where it is at the window's edge
+// whatever shows, or never is.
+func always() bool { return true }
+func never() bool  { return false }
 
 // toolGroup is a group of the toolbar's controls, built by build, which
 // show nothing under the pointer, as the items of AppKit's toolbars.
-func toolGroup(c *ui.Context, label string, build func()) ui.Element {
-	t := c.Theme()
-	bare := *t
-	bare.SurfaceHover = ui.Transparent
-	return ui.Toolbar(c, func() {
-		c.SetTheme(&bare)
-		build()
-		c.SetTheme(t)
-	}).Shrink(0).Padding(0).Label(label)
+func (a *app) toolGroup(label string, build func()) ui.Element {
+	bare := changedTheme(a.theme, func(t *ui.Theme) { t.SurfaceHover = style.Transparent })
+	return ui.Themed(bare).Style(style.NoShrink(true), style.Background(style.Transparent)).Children(func() {
+		ui.Toolbar(build).Style(style.NoShrink(true), style.Padding(0)).Label(label)
+	})
 }
 
 // actions are the toolbar's work on the commits: shipping them, and
 // asking Codex about the changes, which it explains and reviews, over the history, which they add to, or at the end
 // of the text's part while the history hides.
-func (a *app) actions(c *ui.Context) {
-	a.pushButton(c)
-	a.codexButton(c)
+func (a *app) actions() {
+	a.pushButton()
+	a.codexButton()
 }
 
 // repository is the toolbar's controls of the repository: the project,
 // its branch and the commits to pull, over the sidebar, which lists its
 // files, or at the start of the text's part while the sidebar hides, as
 // Finder's title moves. The branch gives way first where room is short.
-func (a *app) repository(c *ui.Context) ui.Element {
-	t := c.Theme()
-	return ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(t.Space(1)).Children(func() {
-		a.projectTitle(c)
-		a.branchLabel(c)
-		a.pullButton(c)
+func (a *app) repository() ui.Element {
+	return ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Align(style.Center), style.Gap(sp(1))).Children(func() {
+		a.projectTitle()
+		a.branchLabel()
+		a.pullButton()
 	})
 }
 
 // toolbar is the part of the toolbar over the text: the mode in the middle
 // and the page on GitHub at the end, with the buttons and the controls of
 // the columns hidden, which their own parts hold while they show.
-func (a *app) toolbar(c *ui.Context, start, end bool) {
-	t := c.Theme()
-	a.toolbarPart(c, start, end, func() {
-		if start {
-			toolGroup(c, "Sidebar", func() {
-				a.paneButton(c, "sidebar", sidebarIcon, &a.showTree, &a.collapsedTree, "Sidebar")
+func (a *app) toolbar(start, end func() bool) {
+	a.toolbarPart(start, end, func() {
+		ui.Show(start, func() {
+			a.toolGroup("Sidebar", func() {
+				a.paneButton(sidebarIcon, &a.showTree, &a.collapsedTree, "Sidebar")
 			})
-			a.repository(c)
-		} else {
-			ui.Row(c).Grow(1).Basis(0).MinWidth(0)
-		}
-		a.modeChoice = a.mode
-		toolGroup(c, "Mode", func() {
-			modeSwitch(c.Key("mode"), &a.modeChoice, "Changes", "Files").Label("Mode").
-				OnChange(func() { a.setMode(a.modeChoice) })
+			a.repository()
+		}, func() {
+			ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
+		})
+		a.toolGroup("Mode", func() {
+			modeSwitch(bound(a, func() int { return a.mode }, a.setMode), "Changes", "Files").Label("Mode")
 		})
 		// Both sides as wide, so that the mode stays in the middle, where
 		// the controls at the end have the room, as they had last: else the
 		// mode gives way, as an NSToolbar's centered item does.
-		if w := a.endTools.Bounds(c).W; w != a.endWidth {
-			a.endWidth, a.redraw = w, true
-		}
-		ui.Row(c).Grow(1).Basis(0).MinWidth(a.endWidth).AlignItems(ui.Center).Justify(ui.End).Gap(t.Space(1)).Children(func() {
-			toolGroup(c, "Toolbar", func() {
-				if page := a.githubPage(); page != "" {
-					a.linkButton(c, "github", githubIcon, "Open on GitHub", page)
-				}
-				a.terminalButton(c)
-				if end {
-					a.actions(c)
-					a.paneButton(c, "history", historyIcon, &a.showHistory, &a.collapsedHistory, "History")
-				}
-			}).Bind(&a.endTools)
+		width := ui.NewSignal[float32](0)
+		ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(width), style.Align(style.Center), style.Justify(style.End), style.Gap(sp(1))).Children(func() {
+			tools := a.toolGroup("Toolbar", func() {
+				a.when(func() bool { return a.githubPage() != "" }, func() {
+					a.linkButton(githubIcon, "Open on GitHub", a.githubPage)
+				})
+				a.terminalButton()
+				ui.Show(end, func() {
+					a.actions()
+					a.paneButton(historyIcon, &a.showHistory, &a.collapsedHistory, "History")
+				})
+			})
+			ui.Watch(func() float32 { return tools.Size().Get().Width }, func(w, _ float32) { width.Set(w) })
 		})
 	})
 }
 
+// The faces of a segmented control: its track and the segment chosen.
+var (
+	segmentTrack  = style.LightDark(style.Hex("#262626").Alpha(0.06), style.Hex("#dfdfdf").Alpha(0.1))
+	segmentChosen = style.LightDark(style.Hex("#ffffff"), style.Hex("#dfdfdf").Alpha(0.24))
+)
+
 // modeSwitch is a segmented control as macOS toolbars draw it: a filled
 // track, 24 points tall, of segments as wide as one another, the chosen
 // one raised from it. With Increase Contrast, the track is outlined.
-func modeSwitch(c *ui.Context, selected *int, labels ...string) ui.Element {
-	t := c.Theme()
+func modeSwitch(selected *ui.Signal[int], labels ...string) ui.Element {
+	c := ui.Current()
 	const pad, inset = 10, 2
-	var widest float32
-	for _, label := range labels {
-		w, _ := c.MeasureText(0, ui.Span{Text: label, Size: t.FontSize})
-		widest = max(widest, w)
+	size := func() float32 { return fontSize * textScale(c.Preferences()) }
+	widest := func() float32 {
+		var widest float32
+		for _, label := range labels {
+			widest = max(widest, ui.ShapeText(label, style.FontSize(size()), 0).Width)
+		}
+		return widest + 2*pad
 	}
-	track, chosen := t.Text.Alpha(0.06), t.Background
-	if t.Dark {
-		track, chosen = t.Text.Alpha(0.1), t.Text.Alpha(0.24)
-	}
-	parts := ui.SegmentedBase(c, selected, len(labels))
-	parts.Track.Height(24).AlignItems(ui.Stretch).Padding(inset).Gap(inset).Radius(7).Background(track)
-	if c.Preferences().HighContrast {
-		parts.Track.Border(1, t.Border)
-	}
-	parts.Track.Children(func() {
+	parts := ui.SegmentedBase(selected)
+	parts.Group.Style(style.Height(24), style.Align(style.Stretch), style.Padding(inset), style.Gap(inset), style.Radius(7), style.Background(segmentTrack),
+		style.BorderColor(style.Palette.Border), style.BorderWidth(func() float32 {
+			if highContrast() {
+				return 1
+			}
+			return 0
+		}))
+	parts.Group.Children(func() {
 		for i, label := range labels {
 			// Nothing under the pointer, as NSSegmentedControl.
-			s := parts.Segment(i).Width(widest + 2*pad).Radius(5).TextColor(t.Text)
-			if i == *selected {
-				s.Background(chosen).Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, 0.15))
-			}
-			s.Children(func() { ui.Text(c, label).FontSize(t.FontSize).SingleLine() })
+			parts.Segment().Style(style.Width(widest), style.Align(style.Center), style.Justify(style.Center), style.Radius(5), style.TextColor(style.Palette.Text), style.Dynamic(func() style.Attr {
+				if i != selected.Get() {
+					return style.Background(style.Transparent)
+				}
+				return style.Of(style.Background(segmentChosen), style.Shadow(style.BoxShadow{Y: 1, Blur: 2, Color: style.RGBA(0, 0, 0, 0.15)}))
+			})).Children(func() { ui.Text(label).Style(style.FontSize(size), style.SingleLine(true)) })
 		}
 	})
-	return parts.Track
+	return parts.Group
 }
 
 // paneButton shows or hides a column, as the sidebar buttons of macOS
 // toolbars: an icon alone, named for what a click does.
-func (a *app) paneButton(c *ui.Context, key string, svg glyph, on, collapsed *bool, pane string) {
-	action := showOrHide(*on, pane)
-	ui.Button(c.Key(key), "").Shrink(0).Label(action).Tooltip(action).
-		Children(func() { svg.show(c, 16) }).OnClick(func() { a.toggle(on, collapsed) })
+func (a *app) paneButton(svg glyph, shown, collapsed *bool, pane string) {
+	action := on(a, func() string { return showOrHide(*shown, pane) })
+	ui.Button("").Style(style.NoShrink(true)).Label(action).Tooltip(action).
+		Children(func() { svg.show(16) }).OnClick(a.do(func() { a.toggle(shown, collapsed) }))
 }
 
 // terminalButton shows or hides the terminal under the text.
-func (a *app) terminalButton(c *ui.Context) {
-	ui.Button(c.Key("terminal"), "").Shrink(0).Label(showOrHide(a.terminal.shown, "Terminal")).Tooltip(terminalTip(a.terminal.shown)).
-		Children(func() { terminalIcon.show(c, 16) }).OnClick(a.toggleTerminal)
+func (a *app) terminalButton() {
+	ui.Button("").Style(style.NoShrink(true)).Label(on(a, func() string { return showOrHide(a.terminal.shown, "Terminal") })).
+		Tooltip(on(a, func() string { return terminalTip(a.terminal.shown) })).
+		Children(func() { terminalIcon.show(16) }).OnClick(a.do(a.toggleTerminal))
 }
 
 // projectTitle is the title of the window, the project's name, which a
 // click on switches the project.
-func (a *app) projectTitle(c *ui.Context) {
-	t := c.Theme()
-	b := ui.ButtonBase(c.Key("project")).Bind(&a.titleButton).Shrink(0).MaxWidth(160).
-		Padding(t.Space(0.5), t.Space(2)).Radius(t.Radius).Label("Switch Project").Tooltip(a.repo)
-	flat(b, t, false)
+func (a *app) projectTitle() {
+	b := ui.ButtonBase().Style(style.NoShrink(true), style.MaxWidth(160), style.Padding(sp(0.5), sp(2)), style.Radius(radius)).Label("Switch Project").Tooltip(a.repo)
+	flat(b, nil)
 	b.OnClick(func() {
 		if a.projects != nil {
-			r := a.titleButton.Bounds(c)
+			r := b.Bounds()
 			a.projects.switcher(a.win, r.X, r.Y+r.H+4)
 		}
 	})
 	b.Children(func() {
-		ui.Row(c).MinWidth(0).Gap(t.Space(1)).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, path.Base(a.repo)).FontWeight(700).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-			chevronIcon.show(c, 9).Shrink(0).TextColor(t.TextMuted)
+		ui.Row().Style(style.MinWidth(0), style.Gap(sp(1)), style.Align(style.Center)).Children(func() {
+			ui.Text(path.Base(a.repo)).Style(style.FontWeight(700), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+			chevronIcon.show(9).Style(style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
 		})
 	})
 }
 
 // linkButton opens the page in the browser, its icon alone.
-func (a *app) linkButton(c *ui.Context, key string, svg glyph, label, url string) {
-	services := c.Services()
-	ui.Button(c.Key(key), "").Shrink(0).Label(label).Tooltip(label + " — " + strings.TrimPrefix(url, "https://")).
-		Children(func() { svg.show(c, 16) }).OnClick(func() { services.OpenURL(url) })
+func (a *app) linkButton(svg glyph, label string, url func() string) {
+	ui.Button("").Style(style.NoShrink(true)).Label(label).Tooltip(on(a, func() string { return label + " — " + strings.TrimPrefix(url(), "https://") })).
+		Children(func() { svg.show(16) }).OnClick(func() { a.openURL(url()) })
 }
 
 // sideColumn builds a side column, the sidebar or the history: over bg,
-// its part of the toolbar holding its button, then its title as a source
-// list's section heading, small and muted, without a bar or a divider,
-// with a detail at its end such as a count, and the body.
-func sideColumn(c *ui.Context, bg ui.Color, toolbar func(), title string, detail, body func()) {
-	insetColumn(c, bg, c.Theme().Space(4), c.Theme().Space(4), toolbar, title, detail, body)
-}
-
-// insetColumn is a side column whose heading starts and ends start and
-// end DIPs in, where its list's rows put what they show.
-func insetColumn(c *ui.Context, bg ui.Color, start, end float32, toolbar func(), title string, detail, body func()) {
-	t := c.Theme()
-	ui.Column(c).Fill().Background(bg).Children(func() {
+// its part of the toolbar holding its button, then body.
+func sideColumn[V style.ColorValue](bg V, toolbar, body func()) {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(bg)).Children(func() {
 		toolbar()
-		ui.Row(c).Shrink(0).FillWidth().AlignItems(ui.Center).Gap(t.Space(2)).
-			Padding(t.Space(1), end, 0, start).Children(func() {
-			ui.Text(c, title).FontSize(smallSize).FontWeight(600).TextColor(t.TextMuted).SingleLine().
-				Ellipsis("…").Grow(1).MinWidth(0)
-			detail()
-		})
 		body()
 	})
+}
+
+// columnTitle is a side column's title, as a source list's section
+// heading, small and muted, without a bar or a divider, with a detail at
+// its end such as a count, its ends where its list's rows put what they
+// show.
+func columnTitle[V style.EdgesValue](title string, ends V, detail func()) {
+	ui.Row().Style(style.NoShrink(true), style.Width(style.Fill), style.Align(style.Center), style.Gap(sp(2)), style.Padding(ends)).Children(func() {
+		ui.Text(title).Style(style.FontSize(smallSize), style.FontWeight(600), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+		detail()
+	})
+}
+
+// sideTitle is columnTitle in the sidebar.
+func sideTitle(title string, detail func()) {
+	columnTitle(title, style.Edges{Top: sp(1), Right: sp(4), Left: sp(4)}, detail)
 }
 
 // sidebarBackground is the sidebar's: none over the window's material,
 // which shows through, and the gray of an opaque source list elsewhere,
 // as with Reduce Transparency.
-func sidebarBackground(c *ui.Context) ui.Color {
-	if c.Vibrancy() {
-		return ui.Transparent
+func sidebarBackground() style.Color {
+	c := ui.Current()
+	if c.Vibrancy().Get() {
+		return style.Transparent
 	}
-	return c.Theme().Surface
+	return style.Palette.Surface
 }
 
 // mutedDetail builds the detail of a heading, muted.
-func mutedDetail(c *ui.Context, detail string) func() {
-	return func() {
-		if detail != "" {
-			ui.Text(c, detail).FontSize(smallSize).TextColor(c.Theme().TextMuted).SingleLine().Shrink(0)
-		}
-	}
+func mutedDetail(detail func() string) {
+	ui.Show(func() bool { return detail() != "" }, func() {
+		ui.Text(detail).Style(style.FontSize(smallSize), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true))
+	})
 }
+
+// noPage is jumpBar's repository for a title without references.
+func noPage() string { return "" }
 
 // jumpBar is the bar over the text, as Xcode's jump bar: the title, its
 // references to pull requests and issues, as #123, linked to the GitHub
 // repository at github where there is one, what detail builds at its end,
 // a divider, and the body.
-func jumpBar(c *ui.Context, title, github string, detail, body func()) {
-	t := c.Theme()
-	ui.Row(c).Height(30).Shrink(0).FillWidth().AlignItems(ui.Center).Gap(t.Space(2)).
-		Padding(0, t.Space(3)).Background(chromeColor(t)).Children(func() {
-		ui.RichText(c).FontWeight(600).SingleLine().Ellipsis("…").
-			Grow(1).MinWidth(0).Tooltip(title).Children(func() {
-			linkedText(c, title, github)
+func jumpBar(title, github func() string, detail, body func()) {
+	ui.Row().Style(style.Height(30), style.NoShrink(true), style.Width(style.Fill), style.Align(style.Center), style.Gap(sp(2)), style.Padding(0, sp(3)), style.Background(chromeColor())).Children(func() {
+		ui.DynamicOn(func() [2]string { return [2]string{title(), github()} }, func(of [2]string) {
+			ui.RichText(func() {
+				linkedText(of[0], of[1])
+			}).Style(style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0)).Tooltip(of[0])
 		})
 		detail()
 	})
-	ui.Divider(c)
+	ui.Divider()
 	body()
 }
 
@@ -753,16 +680,16 @@ var issueRef = regexp.MustCompile(`(^|[^\w&/])#([0-9]+)\b`)
 
 // linkedText builds text, its references to pull requests and issues as
 // links to the GitHub repository at github, where there is one.
-func linkedText(c *ui.Context, text, github string) {
+func linkedText(text, github string) {
 	if github == "" {
-		ui.Text(c, text)
+		ui.Text(text)
 		return
 	}
 	for _, part := range splitRefs(text) {
 		if num, ok := strings.CutPrefix(part, "#"); ok && issueRef.MatchString(" "+part) {
-			ui.Link(c, part, github+"/issues/"+num)
+			ui.Link(part, github+"/issues/"+num)
 		} else {
-			ui.Text(c, part)
+			ui.Text(part)
 		}
 	}
 }
@@ -784,157 +711,157 @@ func splitRefs(text string) []string {
 	return parts
 }
 
-// sideList gives a list of the sidebar the column's width, to its edges:
-// AppKit's source list insets its rows and their highlights itself, and
-// its headings line up with the column's title then, as a sidebar's.
-func sideList(c *ui.Context, list ui.Element) ui.Element {
-	return list.Grow(1).FillWidth()
-}
-
-// ink is the colors of a row of a side list: the accent's text where it
-// is chosen, which shows on the accent where the list has the focus.
-type ink struct {
-	text, muted ui.Color
-	onAccent    bool // chosen in the list with the focus
-}
-
-func rowInk(t *ui.Theme, selected, focused bool) ink {
-	if !selected {
-		return ink{text: t.Text, muted: t.TextMuted}
-	}
-	return ink{text: t.AccentText, muted: t.AccentText.Alpha(0.72), onAccent: focused}
-}
-
-func (a *app) history(c *ui.Context) {
-	n := 0
-	for _, cm := range a.commits {
-		if cm.Hash != git.Worktree && !git.IsRange(cm.Hash) {
-			n++
-		}
-	}
-	bg := a.theme.Background
+func (a *app) history() {
+	c := ui.Current()
+	bg := style.Palette.Background
 	if a.nativeBar {
-		bg = ui.Transparent // over the window's color, as an inspector
+		bg = style.Transparent // over the window's color, as an inspector
 	}
-	// The heading lines up with the rows' text, which AppKit's list puts
-	// 18 points in from its edges, and in from the scroll bar where one
-	// takes room, 15 points wide with 2 more of the list's beside it.
-	end := float32(18)
-	if c.Preferences().ScrollBarsAlways {
-		end += 17
-	}
-	insetColumn(c, bg, 18, end, func() {
-		a.toolbarPart(c, false, true, func() {
-			ui.Spacer(c)
-			toolGroup(c, "History Toolbar", func() {
-				a.actions(c)
-				a.paneButton(c, "history", historyIcon, &a.showHistory, &a.collapsedHistory, "History")
+	sideColumn(bg, func() {
+		a.toolbarPart(never, always, func() {
+			ui.Spacer()
+			a.toolGroup("History Toolbar", func() {
+				a.actions()
+				a.paneButton(historyIcon, &a.showHistory, &a.collapsedHistory, "History")
 			})
 		})
-	}, "History", mutedDetail(c, count(n, "commit")), func() {
-		switch {
-		case a.err != "":
-			emptyNote(c, a.err)
-			return
-		case len(a.commits) == 0:
-			loading(c)
-			return
+	}, func() {
+		// The heading lines up with the rows' text, which AppKit's list puts
+		// 18 points in from its edges, and in from the scroll bar where one
+		// takes room, 15 points wide with 2 more of the list's beside it.
+		columnTitle("History", func() style.Edges {
+			ends := style.Edges{Top: sp(1), Right: 18, Left: 18}
+			if c.Preferences().ScrollBarsAlways {
+				ends.Right += 17
+			}
+			return ends
+		}, func() {
+			mutedDetail(on(a, func() string {
+				n := 0
+				for _, cm := range a.commits {
+					if cm.Hash != git.Worktree && !git.IsRange(cm.Hash) {
+						n++
+					}
+				}
+				return count(n, "commit")
+			}))
+		})
+		type state struct {
+			err    string
+			listed bool
 		}
-		a.commitList.List.Selected = &a.commitRow
-		// A list of rows of two lines, without children, as Mail's messages.
-		a.commitList.Inset, a.commitList.Flat, a.commitList.RowHeight = false, true, 44
-		hashes := make([]string, len(a.commits))
-		index := make(map[string]int, len(a.commits))
-		for i, cm := range a.commits {
-			hashes[i], index[cm.Hash] = cm.Hash, i
-		}
-		item := a.commitItem(c)
-		list := ui.SourceList(c.Key("history"), &a.commitList, hashes, func(string) []string { return nil },
-			func(hash string) ui.SourceListItem { return item(a.commits[index[hash]]) })
-		list.Grow(1).FillWidth().Label("History")
+		part(a, func() state { return state{a.err, len(a.commits) > 0} }, func(s state) {
+			switch {
+			case s.err != "":
+				emptyNote(s.err)
+			case !s.listed:
+				loading()
+			default:
+				a.commitsView()
+			}
+		})
 	})
 }
 
-// commitItem returns what describes the row of a commit of the history:
-// its subject over when and who, after its author's avatar with the
-// first co-author's over its corner, as GitHub stacks them; the work
-// tree's and a range's with their badges, over their summaries.
-func (a *app) commitItem(c *ui.Context) func(cm git.Commit) ui.SourceListItem {
-	dark := c.Theme().Dark
-	orange, purple, blue := system(c, systemOrange), system(c, systemPurple), system(c, systemBlue)
-	services := c.Services()
-	// The system's list asks for a row when it needs it, between frames
-	// too, when the frame's theme is gone: the checks' mark is colored
-	// now.
-	var checks []ui.SourceListBadge
-	var checksTip string
-	if pr := a.pullReq; pr != nil && a.pullFor == a.branchURL {
-		if b, ok := checksBadge(c, pr); ok {
-			checks, checksTip = []ui.SourceListBadge{b}, "\n\n#"+strconv.Itoa(pr.Number)+": "+checksSummary(pr)
+// commitsView is the history's list: of rows of two lines, without
+// children, as Mail's messages.
+func (a *app) commitsView() {
+	chosen := bound(a, func() string {
+		hash, _ := a.hashAt(a.commitRow)
+		return hash
+	}, func(hash string) { a.commitRow = a.rowOf(hash) })
+	a.commitList = ui.SourceList(on(a, func() []string {
+		hashes := make([]string, len(a.commits))
+		for i, cm := range a.commits {
+			hashes[i] = cm.Hash
 		}
+		return hashes
+	}), func(hash string) string { return hash }, func(string) []string { return nil }, func(hash string) ui.SourceListItem {
+		a.rev.Get()
+		if i := a.rowOf(hash); i >= 0 {
+			return a.commitItem(a.commits[i])
+		}
+		return ui.SourceListItem{}
+	}).Select(chosen).Flat().RowHeight(44).Label("History").Style(style.Grow(1), style.Width(style.Fill))
+	if a.commitRow > 0 {
+		a.commitList.ScrollToKey(chosen.Peek())
 	}
-	return func(cm git.Commit) ui.SourceListItem {
-		it := ui.SourceListItem{Title: cm.Subject}
-		if cm.Hash == git.Worktree || git.IsRange(cm.Hash) {
-			tint, glyph, name := orange, worktreeIcon, "worktree"
-			it.Tooltip = cm.Body
-			if cm.Hash != git.Worktree {
-				tint, glyph, name = purple, branchIcon, "range"
-				it.Tooltip, it.Badges = cm.Body+checksTip, checks
+}
+
+// commitItem describes the row of a commit of the history: its subject
+// over when and who, after its author's avatar with the first
+// co-author's over its corner, as GitHub stacks them; the work tree's and
+// a range's with their badges, over their summaries.
+func (a *app) commitItem(cm git.Commit) ui.SourceListItem {
+	dark := a.theme.Get().Dark
+	it := ui.SourceListItem{Title: cm.Subject}
+	if cm.Hash == git.Worktree || git.IsRange(cm.Hash) {
+		tint, glyph, name := systemOrange, worktreeIcon, "worktree"
+		it.Tooltip = cm.Body
+		if cm.Hash != git.Worktree {
+			tint, glyph, name = systemPurple, branchIcon, "range"
+			if pr := a.pullReq; pr != nil && a.pullFor == a.branchURL {
+				if b, ok := checksBadge(pr); ok {
+					it.Badges = []ui.SourceListBadge{b}
+					it.Tooltip += "\n\n#" + strconv.Itoa(pr.Number) + ": " + checksSummary(pr)
+				}
 			}
-			it.Subtitle = cm.Summary
-			it.SubtitleImage = a.drawn(fmt.Sprint(name, dark), lineImage, lineImage, func(c *ui.Context) {
-				ui.Box(c).Size(lineImage, lineImage).Radius(999).Center().Background(tint.Alpha(0.16)).TextColor(tint).
-					Children(func() { glyph.show(c, 10) })
-			})
-			return it
 		}
-		// Who made it and when lead the line under the subject, after their
-		// avatars, as GitHub's history has them; the remote's branch and
-		// the tags follow.
-		var refs []string
-		if cm.Remote != "" {
-			refs = append(refs, cm.Remote)
-		}
-		// A Conventional Commit's subject keeps its scope, muted, and
-		// leaves its type and its pull request to the line under it, after
-		// when it was made.
-		cs := parseSubject(cm.Subject)
-		it.Title = cs.summary
-		if cs.scope != "" {
-			it.TitlePrefix = cs.scope + ": "
-		}
-		var about []string
-		if cs.kind != "" {
-			about = append(about, cs.kind)
-		}
-		if cs.pull != "" {
-			about = append(about, "#"+cs.pull)
-		}
-		it.Subtitle = strings.Join(append(append(append([]string{authors(cm), shortDate(cm.Time, time.Now())}, about...), refs...), cm.Tags...), " · ")
-		it.Tooltip = commitMessage(cm)
-		if cm.Unpushed {
-			// An arrow up, as Xcode marks the commits to push.
-			it.Badges = append(it.Badges, ui.SourceListBadge{Text: "↑", Color: blue, Bold: true})
-			it.Tooltip += "\n\nNot pushed yet"
-		}
-		// The author's avatar over the co-authors', each in turn over the
-		// next's, as GitHub stacks them.
-		people := append([]git.Person{{Name: cm.Author, Email: cm.Email}}, cm.CoAuthors...)
-		people = people[:min(len(people), 3)]
-		key := fmt.Sprint("avatars", dark)
-		for _, p := range people {
-			key += fmt.Sprintf("%s%s%p", p.Name, p.Email, a.avatar(p.Email))
-		}
-		const step = lineImage - 5
-		it.SubtitleImage = a.drawn(key, lineImage+step*float32(len(people)-1), lineImage, func(c *ui.Context) {
-			for i := len(people) - 1; i >= 0; i-- {
-				a.personAvatar(c, people[i].Name, people[i].Email, lineImage).Absolute().Left(step * float32(i)).Top(0)
-			}
+		it.Subtitle = cm.Summary
+		color := system(tint)
+		it.SubtitleImage = a.drawn(fmt.Sprint(name, dark, highContrast()), lineImage, lineImage, dark, func() {
+			ui.Box().Style(style.Width(lineImage), style.Height(lineImage), style.Radius(999), style.Align(style.Center), style.Justify(style.Center), style.Background(color.Alpha(0.16)), style.TextColor(color)).
+				Children(func() { glyph.show(10) })
 		})
-		it.Menu = func(m *ui.Menu) { a.commitMenu(c, services, m, cm) }
 		return it
 	}
+	// Who made it and when lead the line under the subject, after their
+	// avatars, as GitHub's history has them; the remote's branch and
+	// the tags follow.
+	var refs []string
+	if cm.Remote != "" {
+		refs = append(refs, cm.Remote)
+	}
+	// A Conventional Commit's subject keeps its scope, muted, and
+	// leaves its type and its pull request to the line under it, after
+	// when it was made.
+	cs := parseSubject(cm.Subject)
+	it.Title = cs.summary
+	if cs.scope != "" {
+		it.TitlePrefix = cs.scope + ": "
+	}
+	var about []string
+	if cs.kind != "" {
+		about = append(about, cs.kind)
+	}
+	if cs.pull != "" {
+		about = append(about, "#"+cs.pull)
+	}
+	it.Subtitle = strings.Join(append(append(append([]string{authors(cm), shortDate(cm.Time, time.Now())}, about...), refs...), cm.Tags...), " · ")
+	it.Tooltip = commitMessage(cm)
+	if cm.Unpushed {
+		// An arrow up, as Xcode marks the commits to push.
+		it.Badges = append(it.Badges, ui.SourceListBadge{Text: "↑", Color: system(systemBlue), Bold: true})
+		it.Tooltip += "\n\nNot pushed yet"
+	}
+	// The author's avatar over the co-authors', each in turn over the
+	// next's, as GitHub stacks them.
+	people := append([]git.Person{{Name: cm.Author, Email: cm.Email}}, cm.CoAuthors...)
+	people = people[:min(len(people), 3)]
+	key := fmt.Sprint("avatars", dark)
+	pictures := make([]*ui.Bitmap, len(people))
+	for i, p := range people {
+		pictures[i] = a.avatar(p.Email)
+		key += fmt.Sprintf("%s%s%p", p.Name, p.Email, pictures[i])
+	}
+	const step = lineImage - 5
+	it.SubtitleImage = a.drawn(key, lineImage+step*float32(len(people)-1), lineImage, dark, func() {
+		for i := len(people) - 1; i >= 0; i-- {
+			avatarView(people[i].Name, pictures[i], lineImage).Style(style.Position(style.Absolute), style.Left(step*float32(i)), style.Top(0))
+		}
+	})
+	it.Menu = func(m *ui.Menu) { a.commitMenu(m, cm) }
+	return it
 }
 
 // subject is a commit's subject as the history shows it: its type and
@@ -977,19 +904,25 @@ func parseSubject(s string) subject {
 // lineImage is the height of the pictures before the history's subtitles.
 const lineImage = 16
 
-// drawn draws view, w by h DIPs, as a picture for a list of the system's,
-// once for each key.
-func (a *app) drawn(key string, w, h float32, view func(c *ui.Context)) *image.RGBA {
+// drawn draws view, w by h DIPs, light or dark, as a picture for a list of
+// the system's, once for each key.
+func (a *app) drawn(key string, w, h float32, dark bool, view func()) *image.RGBA {
 	if pic, ok := a.pictures[key]; ok {
 		return pic
 	}
 	if a.pictures == nil {
 		a.pictures = map[string]*image.RGBA{}
 	}
-	pic := ui.Render(func(c *ui.Context) {
-		c.Root().Background(ui.Transparent)
-		ui.Box(c).Size(w, h).Children(func() { view(c) })
-	}, int(math.Ceil(float64(w))), int(math.Ceil(float64(h))), 2)
+	theme := ui.LightTheme()
+	if dark {
+		theme = ui.DarkTheme()
+	}
+	pic := ui.Untrack(func() *image.RGBA {
+		return ui.Render(func() {
+			ui.Current().Root().Style(style.Background(style.Transparent))
+			ui.Themed(theme).Style(style.Background(style.Transparent), style.Width(w), style.Height(h)).Children(view)
+		}, int(math.Ceil(float64(w))), int(math.Ceil(float64(h))), 2)
+	})
 	a.pictures[key] = pic
 	return pic
 }
@@ -1001,56 +934,68 @@ func commitMessage(cm git.Commit) string {
 
 // commitMenu is the context menu of a commit's row: copying its hash or
 // message, and its page on GitHub.
-func (a *app) commitMenu(c *ui.Context, services ui.Services, m *ui.Menu, cm git.Commit) {
-	if m.Item("Copy Commit Hash").Icon(menuIcon("number")).Chosen() {
-		services.WriteClipboard(cm.Hash)
+func (a *app) commitMenu(m *ui.Menu, cm git.Commit) {
+	c := ui.Current()
+	m.Item("Copy Commit Hash").Icon(menuIcon("number")).OnClick(func() {
+		c.WriteClipboard(cm.Hash)
 		c.Toast("Commit Hash Copied")
-	}
-	if m.Item("Copy Commit Message").Icon(menuIcon("doc.on.doc")).Chosen() {
-		services.WriteClipboard(commitMessage(cm))
+	})
+	m.Item("Copy Commit Message").Icon(menuIcon("doc.on.doc")).OnClick(func() {
+		c.WriteClipboard(commitMessage(cm))
 		c.Toast("Commit Message Copied")
-	}
+	})
 	if a.github != "" {
 		m.Separator()
-		if m.Item("Open on GitHub").Icon(menuIcon("safari")).Chosen() {
-			services.OpenURL(a.github + "/commit/" + cm.Hash)
-		}
+		m.Item("Open on GitHub").Icon(menuIcon("safari")).OnClick(func() {
+			c.OpenURL(a.github + "/commit/" + cm.Hash)
+		})
 	}
 }
 
-// personAvatar is the picture of someone, size DIPs across. Avatar lays
-// out its picture and initials for its own size, not this one: the
+// personAvatar is the picture of someone, size DIPs across, once it
+// loads.
+func (a *app) personAvatar(name, email string, size float32) {
+	part(a, func() *ui.Bitmap { return a.avatar(email) }, func(bm *ui.Bitmap) {
+		if bm != nil {
+			a.avatars.show(bm)
+		}
+		avatarView(name, bm, size)
+	})
+}
+
+// avatarView is the picture, or the initials of the name for none. Avatar
+// lays out its picture and initials for its own size, not this one: the
 // picture is cut to the circle here, and the initials scaled to it.
-func (a *app) personAvatar(c *ui.Context, name, email string, size float32) ui.Element {
-	box := ui.Box(c).Size(size, size).Shrink(0).Radius(size / 2).Role(ui.RoleImage).Label(name)
-	if bm := a.avatar(email); bm != nil {
-		a.avatars.show(bm)
-		return box.Clip().Children(func() {
-			ui.Image(c, bm).Fit(ui.Cover).Size(size, size)
+func avatarView(name string, bm *ui.Bitmap, size float32) ui.Element {
+	c := ui.Current()
+	box := ui.Box().Style(style.Width(size), style.Height(size), style.NoShrink(true), style.Radius(size/2)).Role(ui.RoleImage).Label(name)
+	if bm != nil {
+		return box.Style(style.Overflow(style.Clip)).Children(func() {
+			ui.Image(bm).Fit(ui.Cover).Style(style.Width(size), style.Height(size))
 		})
 	}
 	// Avatar at its own size, centered on the box out of its layout,
 	// and scaled to it about its middle.
-	own := c.Theme().FontSize * 2.25
-	k, off := size/own, (size-own)/2
-	return box.Children(func() { ui.Avatar(c, name, nil).Absolute().Left(off).Top(off).Scale(k, k) })
+	own := ui.Untrack(c.Theme).FontSize * 2.25
+	off := (size - own) / 2
+	return box.Children(func() {
+		ui.Avatar(name, nil).Style(style.Position(style.Absolute), style.Left(off), style.Top(off), style.Scale(size/own))
+	})
 }
 
 // personLine is someone of a commit in its details: picture, then name,
 // with their part where it is not the author's, over email.
-func (a *app) personLine(c *ui.Context, p git.Person, role string) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Gap(t.Space(2)).AlignItems(ui.Center).Children(func() {
-		a.personAvatar(c, p.Name, p.Email, 26)
-		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-			ui.Row(c).FillWidth().Gap(t.Space(1.5)).AlignItems(ui.Baseline).Children(func() {
-				ui.Text(c, p.Name).FontSize(smallSize).FontWeight(600).TextColor(t.Text).SingleLine().Ellipsis("…").MinWidth(0)
+func (a *app) personLine(p git.Person, role string) {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(sp(2)), style.Align(style.Center)).Children(func() {
+		a.personAvatar(p.Name, p.Email, 26)
+		ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(sp(1.5)), style.Align(style.Baseline)).Children(func() {
+				ui.Text(p.Name).Style(style.FontSize(smallSize), style.FontWeight(600), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0))
 				if role != "" {
-					ui.Text(c, role).FontSize(smallSize-1).TextColor(t.TextMuted).SingleLine().Shrink(0).
-						Padding(0, t.Space(1)).Radius(t.Space(1)).Background(t.TextMuted.Alpha(0.12))
+					ui.Text(role).Style(style.FontSize(smallSize-1), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true), style.Padding(0, sp(1)), style.Radius(sp(1)), style.Background(style.Palette.TextMuted.Alpha(0.12)))
 				}
 			})
-			ui.Text(c, p.Email).FontSize(smallSize).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+			ui.Text(p.Email).Style(style.FontSize(smallSize), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
 		})
 	})
 }
@@ -1067,61 +1012,80 @@ func authors(cm git.Commit) string {
 	return cm.Author + " and " + count(len(cm.CoAuthors), "other")
 }
 
-func (a *app) treePane(c *ui.Context) {
-	toolbar := func() {
-		a.toolbarPart(c, true, false, func() {
-			a.repository(c)
-			toolGroup(c, "Sidebar Toolbar", func() {
-				a.paneButton(c, "sidebar", sidebarIcon, &a.showTree, &a.collapsedTree, "Sidebar")
+func (a *app) treePane() {
+	sideColumn(sidebarBackground, func() {
+		a.toolbarPart(always, never, func() {
+			a.repository()
+			a.toolGroup("Sidebar Toolbar", func() {
+				a.paneButton(sidebarIcon, &a.showTree, &a.collapsedTree, "Sidebar")
 			})
 		})
-		a.navigatorBar(c)
-	}
-	if a.navigator == navConversations {
-		sideColumn(c, sidebarBackground(c), toolbar, "Conversations", mutedDetail(c, ""), func() { a.conversationsPane(c) })
-		return
-	}
-	title, key, tree, label := "Changed Files", "changes", &a.changeTree, "Changes"
-	if a.mode == modeFiles {
-		title, key, tree, label = "Files", "all", &a.allTree, "Files"
-	}
-	tree.applyFilter()
-	members := a.together()
+		a.navigatorBar()
+	}, func() {
+		type lists struct{ navigator, mode int }
+		part(a, func() lists { return lists{a.navigator, a.mode} }, func(l lists) {
+			switch {
+			case l.navigator == navConversations:
+				sideTitle("Conversations", func() {})
+				a.conversationsPane()
+			case l.mode == modeFiles:
+				a.filesPane("Files", "Files", &a.allTree)
+			default:
+				a.filesPane("Changed Files", "Changes", &a.changeTree)
+			}
+		})
+	})
+}
+
+// filesPane is the sidebar's files: the tree's, under title, over the
+// field filtering them.
+func (a *app) filesPane(title, label string, tree *pathTree) {
+	several := func() bool { return len(a.together()) > 1 }
 	// The lines the changes add and delete in all, as GitHub's pull
 	// requests total them, or how many files the filter keeps; each
 	// repository's own where the sidebar lists several.
-	detail := func() {
-		switch {
-		case len(members) > 1:
-		case tree.keep != nil:
+	sideTitle(title, func() {
+		mutedDetail(on(a, func() string {
+			if several() || tree.keep == nil {
+				return ""
+			}
 			kept, all := tree.filterCount()
-			mutedDetail(c, fmt.Sprintf("%d of %s", kept, count(all, "file")))()
-		case a.mode == modeChanges && len(a.diffs) > 0:
-			added, deleted := sumLines(a.diffs)
-			lineCounts(c, added, deleted, false)
-		}
-	}
-	sideColumn(c, sidebarBackground(c), toolbar, title, detail, func() {
-		if len(members) > 1 {
-			a.memberTrees(c, members, key, label)
-		} else {
-			a.treeBody(c, tree, key, label, nil)
-		}
-		a.filterBar(c, key, &tree.filterState)
+			return fmt.Sprintf("%d of %s", kept, count(all, "file"))
+		}))
+		a.when(func() bool { return !several() && tree.keep == nil && tree == &a.changeTree && len(a.diffs) > 0 }, func() {
+			a.lineCounts(func() (int, int) { return sumLines(a.diffs) })
+		})
 	})
+	a.when(several, func() { a.memberTrees(label) }, func() { a.treeBody(tree, label, nil) })
+	a.filterBar(&tree.filterState, tree)
 }
 
 // treeBody is the sidebar's tree, or what shows while it has no rows;
 // pick, where not nil, runs as a file's row is clicked.
-func (a *app) treeBody(c *ui.Context, tree *pathTree, key, label string, pick func()) {
-	switch {
-	case tree.dirs == nil:
-		loading(c)
-	case tree.keep != nil && len(tree.entries("")) == 0:
-		emptyNote(c, "No Results")
-	default:
-		a.treeView(c.Key(key), tree, label, pick)
-	}
+func (a *app) treeBody(tree *pathTree, label string, pick func()) {
+	const (
+		listed = iota
+		empty
+		waiting
+	)
+	part(a, func() int {
+		switch {
+		case tree.dirs == nil:
+			return waiting
+		case tree.keep != nil && len(tree.entries("")) == 0:
+			return empty
+		}
+		return listed
+	}, func(state int) {
+		switch state {
+		case waiting:
+			loading()
+		case empty:
+			emptyNote("No Results")
+		default:
+			a.treeView(tree, label, pick)
+		}
+	})
 }
 
 // sidebarTree is the tree the sidebar lists in the mode.
@@ -1134,26 +1098,32 @@ func (a *app) sidebarTree() *pathTree {
 
 // filterBar is the field at the bottom of the sidebar that filters its
 // tree, as Xcode's navigator has: Down moves to the tree, Escape clears it.
-func (a *app) filterBar(c *ui.Context, key string, f *filterState) {
-	t := c.Theme()
+func (a *app) filterBar(f *filterState, tree *pathTree) {
 	if !a.nativeBar {
-		ui.Divider(c)
+		ui.Divider()
 	}
-	ui.Row(c).Shrink(0).FillWidth().Padding(t.Space(2)).Children(func() {
+	ui.Row().Style(style.NoShrink(true), style.Width(style.Fill), style.Padding(sp(2))).Children(func() {
 		// The system's search field, as Xcode's navigator filters with.
-		f.field.Placeholder, f.field.Label = "Filter", "Filter Files"
-		f.field.OnKey = func(k ui.Key) bool {
+		field := ui.NativeSearchField(f.filter).Placeholder("Filter").Label("Filter Files").OnFieldKey(func(k ui.Key) bool {
 			if k != ui.KeyDown {
 				return false
 			}
-			f.toList = true
+			tree.focusList()
+			a.changed()
 			return true
-		}
-		ui.NativeSearchField(c.Key("filter:"+key), &f.field, &f.filter).FillWidth()
-		if f.focus {
-			f.focus = false
-			f.field.Focus(c)
-		}
+		}).Style(style.Width(style.Fill))
+		f.field = field.Element
+		ui.Watch(f.filter.Get, func(q, was string) {
+			if q != was {
+				a.changed()
+			}
+		})
+		a.each(func() {
+			if f.focus {
+				f.focus = false
+				field.Focus()
+			}
+		})
 	})
 }
 
@@ -1163,106 +1133,86 @@ func (a *app) filterFiles() {
 	if !a.showTree {
 		a.toggle(&a.showTree, &a.collapsedTree)
 	}
-	tree := &a.changeTree
-	if a.mode == modeFiles {
-		tree = &a.allTree
-	}
-	tree.focus = true
+	a.sidebarTree().focus = true
 }
 
-func (a *app) treeView(c *ui.Context, tree *pathTree, label string, pick func()) {
-	item := a.treeItem(c, tree)
-	if pick != nil {
-		inner := item
-		item = func(p string) ui.SourceListItem {
-			it := inner(p)
-			if !tree.isDir(p) {
-				it.OnClick = pick
-			}
-			return it
+func (a *app) treeView(tree *pathTree, label string, pick func()) {
+	tree.view(label, func(p string) ui.SourceListItem {
+		it := a.treeItem(tree, p)
+		if pick != nil && !tree.isDir(p) {
+			it.OnClick = pick
 		}
-	}
-	sideList(c, tree.view(c, label, item))
+		return it
+	}).Style(style.Grow(1), style.Width(style.Fill))
 }
 
-// treeItem returns what describes the rows of the tree, as the sidebar's
-// list asks for them, between frames too: it answers from what the frame
-// knew, the theme's colors and the services.
-func (a *app) treeItem(c *ui.Context, tree *pathTree) func(p string) ui.SourceListItem {
-	dark := c.Theme().Dark
-	colors := map[string]ui.Color{}
-	for _, s := range []string{"A", "D", "M", "R", "C"} {
-		colors[s] = statusColor(c, s)
+// treeItem describes a row of the tree, as the sidebar's list asks for it.
+func (a *app) treeItem(tree *pathTree, p string) ui.SourceListItem {
+	a.rev.Get()
+	dark := a.theme.Get().Dark
+	isFile := !tree.isDir(p)
+	it := ui.SourceListItem{Title: tree.labels[p], Tooltip: itemPath(p)}
+	it.Menu = func(m *ui.Menu) {
+		if tree == &a.changeTree {
+			a.readMenu(m, p)
+			m.Separator()
+			a.discardMenu(m, a.diffsUnder(p))
+			if isGroup(p) {
+				return
+			}
+			m.Separator()
+		}
+		a.fileMenu(m, itemPath(p), !isFile)
 	}
-	status := func(s string) ui.Color {
-		if col, ok := colors[s]; ok {
-			return col
-		}
-		return colors["M"]
-	}
-	services := c.Services()
-	return func(p string) ui.SourceListItem {
-		isFile := !tree.isDir(p)
-		it := ui.SourceListItem{Title: tree.labels[p], Tooltip: itemPath(p)}
-		it.Menu = func(m *ui.Menu) {
-			if tree == &a.changeTree {
-				a.readMenu(m, p)
-				m.Separator()
-				a.discardMenu(m, a.diffsUnder(p))
-				if isGroup(p) {
-					return
-				}
-				m.Separator()
-			}
-			a.fileMenu(services, m, itemPath(p), !isFile)
-		}
-		if isGroup(p) {
-			// The lines its files add and delete, and how many of them are
-			// read, as their diffs fold.
-			diffs := a.diffsUnder(p)
-			added, deleted := sumLines(diffs)
-			it.Group, it.Tooltip = true, ""
-			it.Badges = []ui.SourceListBadge{
-				{Text: fmt.Sprintf("+%d", added), Color: status("A"), Digits: true},
-				{Text: fmt.Sprintf("−%d", deleted), Color: status("D"), Digits: true},
-				{Text: fmt.Sprintf("%d/%d", countRead(diffs), len(diffs)), Digits: true},
-			}
-			return it
-		}
-		if !isFile {
-			// A click on a folder chooses it, and its arrow alone opens and
-			// closes it, as AppKit's outline views keep the two apart.
-			if icon := fileicons.FolderPicture(p, tree.state.Open.Has(p), 16, dark); icon != nil {
-				it.Image = icon
-			} else {
-				it.Symbol = "folder" // in the accent, as Finder's sidebar
-			}
-			return it
-		}
-		it.Image, it.Template = fileicons.Picture(p, 16, dark)
-		// Read, as the diffs fold it away.
-		it.Dimmed = tree == &a.changeTree && a.readFile(p)
-		if ch, changed := a.changes[p]; changed {
-			it.Badges = []ui.SourceListBadge{{Text: ch.Status, Color: status(ch.Status), Bold: true}}
+	if isGroup(p) {
+		// The lines its files add and delete, and how many of them are
+		// read, as their diffs fold.
+		diffs := a.diffsUnder(p)
+		added, deleted := sumLines(diffs)
+		it.Group, it.Tooltip = true, ""
+		it.Badges = []ui.SourceListBadge{
+			{Text: fmt.Sprintf("+%d", added), Color: statusColor("A"), Digits: true},
+			{Text: fmt.Sprintf("−%d", deleted), Color: statusColor("D"), Digits: true},
+			{Text: fmt.Sprintf("%d/%d", countRead(diffs), len(diffs)), Digits: true},
 		}
 		return it
 	}
+	if !isFile {
+		// A click on a folder chooses it, and its arrow alone opens and
+		// closes it, as AppKit's outline views keep the two apart.
+		if icon := fileicons.FolderPicture(p, tree.open.Has(p), 16, dark); icon != nil {
+			it.Image = icon
+		} else {
+			it.Symbol = "folder" // in the accent, as Finder's sidebar
+		}
+		return it
+	}
+	it.Image, it.Template = fileicons.Picture(p, 16, dark)
+	// Read, as the diffs fold it away.
+	it.Dimmed = tree == &a.changeTree && a.readFile(p)
+	if ch, changed := a.changes[p]; changed {
+		it.Badges = []ui.SourceListBadge{{Text: ch.Status, Color: statusColor(ch.Status), Bold: true}}
+	}
+	return it
 }
 
 // fileMenu is the part of a file's or a folder's context menu about where
 // it is: its path to copy, it in Finder or in its editor, as the work tree
 // has it, and its page on GitHub, as the commit shown has it.
-func (a *app) fileMenu(services ui.Services, m *ui.Menu, p string, isDir bool) {
+func (a *app) fileMenu(m *ui.Menu, p string, isDir bool) {
+	c := ui.Current()
 	local := filepath.Join(a.repo, filepath.FromSlash(p))
 	there := exists(local)
-	if m.Item("Copy Path").Icon(menuIcon("doc.on.doc")).Chosen() {
-		services.WriteClipboard(p)
-	}
-	if m.Item("Show in Finder").Icon(menuIcon("folder")).Disabled(!there).Chosen() {
+	m.Item("Copy Path").Icon(menuIcon("doc.on.doc")).OnClick(func() {
+		c.WriteClipboard(p)
+	})
+	m.Item("Show in Finder").Icon(menuIcon("folder")).Disabled(!there).OnClick(func() {
 		mygo.Shell.ShowItemInFolder(local)
-	}
-	if !isDir && m.Item("Open with External Editor").Icon(menuIcon("arrow.up.forward.app")).Disabled(!there).Chosen() {
-		mygo.Shell.OpenPath(local)
+	})
+	if !isDir {
+		m.Item("Open with External Editor").Icon(menuIcon("arrow.up.forward.app")).Disabled(!there).OnClick(func() {
+			mygo.Shell.OpenPath(local)
+		})
 	}
 	cm, ok := a.current()
 	if a.github == "" || !ok || cm.Hash == git.Worktree {
@@ -1274,86 +1224,99 @@ func (a *app) fileMenu(services ui.Services, m *ui.Menu, p string, isDir bool) {
 	}
 	m.Separator()
 	gone := a.mode == modeChanges && a.changes[p].Status == "D"
-	if m.Item("Open on GitHub").Icon(menuIcon("safari")).Disabled(gone).Chosen() {
-		services.OpenURL(a.github + "/" + kind + git.Tip(cm.Hash) + "/" + p)
-	}
+	m.Item("Open on GitHub").Icon(menuIcon("safari")).Disabled(gone).OnClick(func() {
+		c.OpenURL(a.github + "/" + kind + git.Tip(cm.Hash) + "/" + p)
+	})
 }
 
 // statusMark is the letter of a change, as Xcode's navigator shows it.
-func statusMark(c *ui.Context, status string, onAccent bool) {
-	t := c.Theme()
-	color := statusColor(c, status)
-	if onAccent {
-		color = t.AccentText
-	}
-	ui.Text(c, status).FontSize(smallSize).FontWeight(600).TextColor(color).
-		TextAlign(ui.Center).Width(16).Shrink(0)
+func statusMark(status func() string) {
+	ui.Text(status).Style(style.FontSize(smallSize), style.FontWeight(600), style.TextColor(func() style.Color { return statusColor(status()) }), style.TextAlign(style.Center), style.Width(16), style.NoShrink(true))
 }
 
 // loading is a column whose content loads, as AppKit's spinning
 // indicator in the middle.
-func loading(c *ui.Context) {
-	ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
-		ui.Spinner(c).Label("Loading")
+func loading() {
+	ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+		ui.Spinner().Label("Loading")
 	})
 }
 
-func emptyNote(c *ui.Context, note string) {
-	ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
-		ui.Text(c, note).TextColor(c.Theme().TextMuted)
+func emptyNote[V ui.StringValue](note V) {
+	ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+		ui.Text(note).Style(style.TextColor(style.Palette.TextMuted))
 	})
 }
 
-func (a *app) codePane(c *ui.Context) {
-	if a.openURL == nil {
-		a.openURL = c.Services().OpenURL
-	}
-	a.configureNavigation()
-	a.checkFileDependencies()
-	detail := ""
-	if a.picture != nil {
-		detail = pictureSize(a.picture)
-	}
-	jumpBar(c, a.openFile, "", func() {
-		a.navigationTools(c)
-		if detail != "" {
-			ui.Text(c, detail).FontSize(smallSize).TextColor(c.Theme().TextMuted).SingleLine().Shrink(0)
-		}
-		if a.preview != nil && a.codeNote == "" {
-			a.previewButton(c)
-		}
-	}, func() {
-		ui.Column(c.Key("code-body")).Grow(1).FillWidth().Children(func() {
-			switch {
-			case a.codeNote != "":
-				emptyNote(c, a.codeNote)
-			case a.picture != nil:
-				ui.Column(c).Grow(1).FillWidth().Center().Padding(c.Theme().Space(4)).Children(func() {
-					ui.Image(c, a.picture).Fit(ui.ScaleDown).MaxWidthPercent(100).MaxHeightPercent(100)
-				})
-			case a.code == nil:
-				emptyNote(c, "No file selected")
-			case a.previewing():
-				previewView(c, a.preview)
-			default:
-				a.code.Theme = codeTheme(a.prefs().CodeTheme, c.Theme().Dark)
-				editor.View(c.Key("code:"+a.openFile), a.code).Grow(1).FillWidth().Bind(&a.navigation.editor)
-				if a.navigation.focus {
-					a.navigation.focus = false
-					a.navigation.editor.Focus(c)
-				}
+func (a *app) codePane() {
+	c := ui.Current()
+	jumpBar(on(a, func() string { return a.openFile }), noPage, func() {
+		a.navigationTools()
+		mutedDetail(on(a, func() string {
+			if a.picture == nil {
+				return ""
 			}
-			a.definitionChoices(c)
+			return pictureSize(a.picture)
+		}))
+		a.when(func() bool { return a.preview != nil && a.codeNote == "" }, a.previewButton)
+	}, func() {
+		type body struct {
+			note    string
+			picture ui.ImageSource
+			code    *editor.State
+			preview *mdPreview
+		}
+		ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
+			part(a, func() body {
+				b := body{note: a.codeNote, picture: a.picture, code: a.code}
+				if a.previewing() {
+					b.preview = a.preview
+				}
+				return b
+			}, func(b body) {
+				switch {
+				case b.note != "":
+					emptyNote(b.note)
+				case b.picture != nil:
+					ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(sp(4))).Children(func() {
+						ui.Image(func() ui.ImageSource { return b.picture }).Fit(ui.ScaleDown).Style(style.MaxWidth(style.Percent(100)), style.MaxHeight(style.Percent(100)))
+					})
+				case b.code == nil:
+					emptyNote("No file selected")
+				case b.preview != nil:
+					previewView(b.preview)
+				default:
+					ui.Watch(func() *editor.Theme {
+						a.rev.Get()
+						return codeTheme(a.prefs().CodeTheme, c.Theme().Dark)
+					}, func(theme, _ *editor.Theme) {
+						b.code.Theme = theme
+						b.code.Refresh()
+					})
+					view := editor.View(b.code).Style(style.Grow(1), style.Width(style.Fill))
+					a.each(func() {
+						if a.navigation.focus {
+							a.navigation.focus = false
+							view.Focus()
+						}
+					})
+				}
+			})
+			a.definitionChoices()
 		})
 	})
 }
 
 // sync starts loading what the choices in the history, the trees and the
 // mode ask for, once for each new choice.
-func (a *app) sync(c *ui.Context) {
+func (a *app) sync() {
 	a.checkNavigation()
-	a.applyShot(c)
-	cm, ok := a.loadChosen(c)
+	a.applyShot()
+	if a.codexRunning() {
+		a.ask.open = false
+	}
+	cm, ok := a.loadChosen()
+	a.syncMembers()
 	if !ok {
 		return
 	}
@@ -1367,8 +1330,6 @@ func (a *app) sync(c *ui.Context) {
 				d.flipped = d.read
 			}
 			a.scrollToFile(p)
-		} else {
-			a.followScroll(c)
 		}
 		a.releaseFarDiffs()
 	case modeFiles:
@@ -1376,16 +1337,17 @@ func (a *app) sync(c *ui.Context) {
 			a.openFile = p
 			a.loadText(cm.Hash, p)
 		}
+		a.configureNavigation()
+		a.checkFileDependencies()
 	}
 }
 
 // loadChosen starts loading the changes of the commit chosen in the
 // history, and its files in the files mode, for the sidebar to list,
 // and returns the commit loaded, or loading.
-func (a *app) loadChosen(c *ui.Context) (git.Commit, bool) {
-	if a.changeTree.sync() || a.allTree.sync() {
-		c.Services().Invalidate()
-	}
+func (a *app) loadChosen() (git.Commit, bool) {
+	a.changeTree.applyFilter()
+	a.allTree.applyFilter()
 	if a.commitRow >= 0 && a.commitRow < len(a.commits) && a.commitRow != a.loadedRow {
 		if a.loadedRow >= 0 {
 			a.navigator = navFiles // the entry chosen shows its changes
@@ -1419,7 +1381,7 @@ func (a *app) setMode(mode int) {
 		return
 	}
 	a.cancelNavigation()
-	a.mode, a.modeChoice = mode, mode
+	a.mode = mode
 	a.restoring = nil
 	cm, ok := a.current()
 	if !ok {
@@ -1451,16 +1413,17 @@ func (a *app) openInFiles(hash, p string) bool {
 // background runs work off the UI thread, then the function it returns
 // on it, to publish the result.
 func (a *app) background(work func() func()) {
-	if a.inline {
-		if publish := work(); a.building {
-			a.published = append(a.published, publish)
-		} else {
-			publish()
-		}
-		a.redraw = true
+	if !a.inline {
+		go func() { a.update(work()) }()
 		return
 	}
-	go func() { a.win.Update(work()) }()
+	publish := work()
+	if a.holding {
+		a.held = append(a.held, publish)
+		return
+	}
+	publish()
+	a.changed()
 }
 
 func (a *app) loadCommits() {
@@ -1629,7 +1592,7 @@ func Run(args []string) {
 	}
 	// Checks the releases on GitHub in the background, and offers new
 	// versions in a window of native UI.
-	mygo.Use(native.Plugin)
+	mygo.Use(updater.Plugin)
 	p := newProjects()
 	useAppearance(p.prefs().Appearance) // from the first window
 	// The icons load while the app starts, ready by its first window.

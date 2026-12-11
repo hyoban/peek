@@ -75,6 +75,7 @@ func TestTerminalLinkOpensFile(t *testing.T) {
 	if !a.openTerminalLink(nil, filepath.Join(repo, "main.go")+":3:6") {
 		t.Fatal("link to main.go not opened")
 	}
+	a.changed()
 	settle(tt)
 	if a.mode != modeFiles || a.openFile != "main.go" || a.code == nil {
 		t.Fatalf("mode %d, open file %q, code %v; want main.go in the files", a.mode, a.openFile, a.code != nil)

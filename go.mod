@@ -23,8 +23,7 @@ require (
 	golang.org/x/text v0.43.0 // indirect
 )
 
-// The fork's native-controls branch, on its native-source-list branch,
-// on its native-sidebar-material branch, on MyGo's main, shows AppKit's
+// The fork's native-controls branch, on MyGo's main, shows AppKit's
 // check boxes, pop-up buttons, text fields (NativeCheckbox,
 // NativePopUpButton, NativeTextField) and preference toolbars, as a
 // settings window's; lets diffs ignore whitespace and collapse the
@@ -36,6 +35,7 @@ require (
 // columns, the sidebars on its glass; and shows AppKit's outline views
 // (SourceList), flat or not, their rows' titles after a muted prefix and
 // subtitles after a picture, search field (NativeSearchField) and split
-// view, whose dividers drag and whose sidebars slide, under the content.
+// view, whose dividers drag and whose sidebars slide, under the content;
+// and keeps a list's glide on course as its rows are measured.
 // Until MyGo does.
-replace github.com/egoist/mygo => github.com/hyoban/mygo v0.7.2-0.20261124013017-836561a8889c
+replace github.com/egoist/mygo => github.com/hyoban/mygo v0.7.2-0.20261211081012-ccf762dddabb

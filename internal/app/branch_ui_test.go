@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -46,8 +47,10 @@ func TestSwitcherUI(t *testing.T) {
 		t.Fatalf("pull requests' tab shows %q", tt.Texts())
 	}
 	a.switcher.open = false
+	a.changed()
 	tt.Frame()
 	a.openSwitcher()
+	a.changed()
 	tt.Frame()
 	if !tt.HasText("#7 Add the switcher") {
 		t.Fatalf("tab not kept: %q", tt.Texts())
@@ -94,6 +97,7 @@ func TestSwitcherUI(t *testing.T) {
 		t.Fatalf("branch %q, want %q; switcher %+v", a.branch, want, a.switcher)
 	}
 	a.switchTo(switchTarget{branch: "feature"})
+	a.changed()
 	tt.Frame()
 
 	// A number typed and entered checks out its pull request.
@@ -132,6 +136,7 @@ func TestSwitcherUI(t *testing.T) {
 	// A failure keeps the switcher open, with the reason.
 	a.openSwitcher()
 	a.switchTo(switchTarget{branch: "missing"})
+	a.changed()
 	tt.Frame()
 	if !a.switcher.open || a.switcher.err == "" || a.branch != "pr-7" {
 		t.Fatalf("branch %q, switcher %+v", a.branch, a.switcher)
@@ -214,6 +219,7 @@ func TestSwitcherForkPullRequests(t *testing.T) {
 	a, tt := testApp(t, repo, nil)
 	settle(tt)
 	a.openSwitcher()
+	a.changed()
 	tt.Frame()
 	if a.switcher.prRepo != "https://github.com/org/peek" {
 		t.Fatalf("pull requests of %q", a.switcher.prRepo)
@@ -224,6 +230,7 @@ func TestSwitcherForkPullRequests(t *testing.T) {
 	}
 	a.switcher.query = "https://github.com/org/peek/pull/7/files"
 	a.submitSwitch()
+	a.changed()
 	tt.Frame()
 	data, _ := os.ReadFile(log)
 	if a.branch != "pr-7" || !strings.Contains(string(data), "pr checkout 7 --repo org/peek") {
@@ -241,12 +248,14 @@ func TestShipWaitsForCheckout(t *testing.T) {
 		t.Fatal("nothing to ship")
 	}
 	a.switcher.running = "#7"
+	a.changed()
 	tt.Frame()
 	if err := tt.Click("Ship"); err != nil {
 		t.Fatal(err)
 	}
 	a.startPush()
 	a.startReview("")
+	a.changed()
 	tt.Frame()
 	if a.push.status != "" || a.review.running {
 		t.Fatalf("started during a checkout: push %+v, review %+v", a.push, a.review)
@@ -288,19 +297,15 @@ func TestSwitcherKeepsItsHeight(t *testing.T) {
 	testutil.FakeGH(t, "https://github.com/hyoban/peek")
 	a, _ := testApp(t, repo, nil)
 	height := func() int {
-		var h ui.Handle
-		var got float32
-		tt := ui.NewTester(func(c *ui.Context) {
-			a.themed(c)
-			a.childTheme(c)
-			ui.Column(c).Bind(&h).Padding(popoverPadding).Children(func() { a.switcherPanel(c) })
-			if e := c.Resolve(h); e.Valid() {
-				got = e.Bounds().H
-			}
+		var panel ui.Element
+		tt := ui.NewTester(func() {
+			ui.Themed(windowTheme()).Children(func() {
+				panel = ui.Column().Style(s.Padding(popoverPadding)).Children(func() { a.switcherPanel() })
+			})
 		}, 600, 900)
 		tt.Frame()
 		tt.Frame()
-		return int(got + 0.5)
+		return int(panel.Bounds().H + 0.5)
 	}
 	loading := height()
 	a.openSwitcher()

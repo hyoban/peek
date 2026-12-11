@@ -5,6 +5,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/sfsymbols"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -17,11 +18,11 @@ type glyph struct {
 
 // show draws g size DIPs square, in the color of the text around it, a
 // decoration that assistive technology does not see, as ui.Icon draws.
-func (g glyph) show(c *ui.Context, size float32) ui.Element {
+func (g glyph) show(size float32) ui.Element {
 	if g.symbol == "" {
-		return ui.Icon(c, g.svg).Size(size, size)
+		return ui.Icon(g.svg).Style(s.Width(size), s.Height(size))
 	}
-	return sfsymbols.Symbol(c, g.symbol).Size(size).Fallback(g.svg).Element.Role(ui.RoleNone).Label("")
+	return sfsymbols.Symbol(g.symbol).Size(size).Fallback(g.svg).Element.Role(ui.RoleNone).Label("")
 }
 
 func icon(shapes string) *ui.SVG {

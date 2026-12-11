@@ -9,6 +9,7 @@ import (
 
 	"peek/internal/git"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -105,25 +106,22 @@ const maxPictureHeight = 480
 
 // pictureView shows the picture at its size, or smaller where it does
 // not fit, over its caption.
-func pictureView(c *ui.Context, src ui.ImageSource, caption string, color ui.Color) {
-	t := c.Theme()
-	ui.Column(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(t.Space(2)).Children(func() {
-		ui.Image(c, src).Fit(ui.ScaleDown).MaxHeight(maxPictureHeight).MaxWidthPercent(100).
-			BorderColor(t.Border.Alpha(0.6)).BorderWidth(1)
-		ui.Text(c, caption).FontSize(smallSize).TextColor(color).SingleLine()
+func pictureView(src ui.ImageSource, caption string, color style.Color) {
+	ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Align(style.Center), style.Gap(sp(2))).Children(func() {
+		ui.Image(func() ui.ImageSource { return src }).Fit(ui.ScaleDown).Style(style.MaxHeight(maxPictureHeight), style.MaxWidth(style.Percent(100)), style.BorderColor(style.Palette.Border.Alpha(0.6)), style.BorderWidth(1))
+		ui.Text(caption).Style(style.FontSize(smallSize), style.TextColor(color), style.SingleLine(true))
 	})
 }
 
 // pictureDiffView shows the picture before the commit beside the one
 // after, as GitHub's 2-up.
-func pictureDiffView(c *ui.Context, pd *pictureDiff) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().AlignItems(ui.Start).Padding(t.Space(4)).Gap(t.Space(4)).Children(func() {
+func pictureDiffView(pd *pictureDiff) {
+	ui.Row().Style(style.Width(style.Fill), style.Align(style.Start), style.Padding(sp(4)), style.Gap(sp(4))).Children(func() {
 		if pd.before != nil {
-			pictureView(c, pd.before, "Before · "+pictureSize(pd.before), statusColor(c, "D"))
+			pictureView(pd.before, "Before · "+pictureSize(pd.before), statusColor("D"))
 		}
 		if pd.after != nil {
-			pictureView(c, pd.after, "After · "+pictureSize(pd.after), statusColor(c, "A"))
+			pictureView(pd.after, "After · "+pictureSize(pd.after), statusColor("A"))
 		}
 	})
 }

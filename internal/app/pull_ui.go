@@ -8,6 +8,7 @@ import (
 
 	"peek/internal/git"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -35,47 +36,46 @@ func pullDescription(body string) string {
 // pullHeader is the first row of the branch's changes where the branch
 // has a pull request, as commitMessage is a commit's: its title and where
 // it stands, whether it merges, its checks, and its description.
-func (a *app) pullHeader(c *ui.Context, pr *git.BranchPull) {
-	t := c.Theme()
-	services := c.Services()
-	ui.Column(c).FillWidth().Gap(t.Space(3)).Padding(t.Space(3), t.Space(4), t.Space(4), t.Space(4)).Children(func() {
-		ui.Row(c).FillWidth().Gap(t.Space(2)).AlignItems(ui.Center).Children(func() {
-			pullIcon.show(c, 16).Shrink(0).TextColor(pullTint(c, pr))
-			ui.RichText(c).FontWeight(600).FontSize(fontSize + 1).Grow(1).MinWidth(0).Children(func() {
-				ui.Text(c, pr.Title+" ")
-				ui.Link(c, "#"+strconv.Itoa(pr.Number), pr.URL)
-			})
-			pullCapsule(c, pullStateLabel(pr), pullTint(c, pr))
+func (a *app) pullHeader(pr *git.BranchPull) {
+	c := ui.Current()
+	ui.Column().Style(style.Width(style.Fill), style.Gap(sp(3)), style.Padding(sp(3), sp(4), sp(4), sp(4))).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(sp(2)), style.Align(style.Center)).Children(func() {
+			pullIcon.show(16).Style(style.NoShrink(true), style.TextColor(func() style.Color { return pullTint(pr) }))
+			ui.RichText(func() {
+				ui.Text(pr.Title + " ")
+				ui.Link("#"+strconv.Itoa(pr.Number), pr.URL)
+			}).Style(style.FontWeight(600), style.FontSize(fontSize+1), style.Grow(1), style.MinWidth(0))
+			pullCapsule(pullStateLabel(pr), func() style.Color { return pullTint(pr) })
 		})
-		ui.Row(c).FillWidth().Gap(t.Space(1.5)).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(sp(1.5)), style.Align(style.Center)).Children(func() {
 			by := "By " + pr.Author
 			if pr.Base != "" {
 				by += " into " + pr.Base
 			}
-			ui.Text(c, by).FontSize(smallSize).TextColor(t.TextMuted).SingleLine()
+			ui.Text(by).Style(style.FontSize(smallSize), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			if r := reviewLabel(pr.Review); r != "" && pr.State == "OPEN" {
-				ui.Text(c, "·").FontSize(smallSize).TextColor(t.TextMuted)
-				ui.Text(c, r).FontSize(smallSize).TextColor(reviewTint(c, pr.Review)).SingleLine()
+				ui.Text("·").Style(style.FontSize(smallSize), style.TextColor(style.Palette.TextMuted))
+				ui.Text(r).Style(style.FontSize(smallSize), style.TextColor(func() style.Color { return reviewTint(pr.Review) }), style.SingleLine(true))
 			}
 		})
 		// Whether it merges first, as what the reader wants most, over the
 		// checks it may tell of, a long list of them below.
 		if pr.State == "OPEN" {
-			mergeBox(c, mergeStatusOf(pr))
+			mergeBox(mergeStatusOf(pr))
 		}
 		if len(pr.Checks) > 0 {
-			a.pullChecks(c, pr)
+			a.pullChecks(pr)
 		}
 		if body := pullDescription(pr.Body); body != "" {
-			ui.Column(c).FillWidth().Children(func() {
+			ui.Column().Style(style.Width(style.Fill)).Children(func() {
 				if a.pullMarkdown == nil {
 					a.pullMarkdown = &markdown.Options{Theme: &markdown.Theme{CodeFont: monoFamily}, WrapCode: true,
-						OnLink: func(u string) { services.OpenURL(u) }, Resolve: func(in parser.Inline) (string, bool) { return githubRef(in, a.github) }}
+						OnLink: func(u string) { c.OpenURL(u) }, Resolve: func(in parser.Inline) (string, bool) { return githubRef(in, a.github) }}
 				}
-				markdown.View(c, body, a.pullMarkdown)
+				markdown.View(body, a.pullMarkdown)
 			})
 		} else {
-			ui.Text(c, "No description provided.").TextColor(t.TextMuted).Italic()
+			ui.Text("No description provided.").Style(style.TextColor(style.Palette.TextMuted), style.Italic(true))
 		}
 	})
 }
@@ -83,74 +83,69 @@ func (a *app) pullHeader(c *ui.Context, pr *git.BranchPull) {
 // pullChecks are the checks of the pull request: how they stand, over
 // the list of them, which a click on the summary shows or hides, shown at
 // first where one failed. A check's row opens its details.
-func (a *app) pullChecks(c *ui.Context, pr *git.BranchPull) {
-	t := c.Theme()
-	services := c.Services()
+func (a *app) pullChecks(pr *git.BranchPull) {
+	c := ui.Current()
 	state, _ := pr.ChecksState()
-	open, ok := a.checksOpen[pr.URL]
-	if !ok {
-		open = state == git.CheckFailed
-	}
-	ui.Column(c).FillWidth().Radius(8).Border(1, t.Text.Alpha(0.08)).Background(t.Text.Alpha(0.03)).Clip().Children(func() {
-		summary := ui.ButtonBase(c.Key("checks")).FillWidth().Padding(t.Space(1.5), t.Space(2.5)).
-			Label(showOrHide(open, "Checks")).KeepFocus()
-		flat(summary, t, false)
-		summary.OnClick(func() {
+	open := on(a, func() bool {
+		if open, ok := a.checksOpen[pr.URL]; ok {
+			return open
+		}
+		return state == git.CheckFailed
+	})
+	ui.Column().Style(style.Width(style.Fill), style.Radius(8), style.BorderWidth(1), style.BorderColor(style.Palette.Text.Alpha(0.08)), style.Background(style.Palette.Text.Alpha(0.03)), style.Overflow(style.Clip)).Children(func() {
+		summary := ui.ButtonBase().Style(style.Width(style.Fill), style.Padding(sp(1.5), sp(2.5))).
+			Label(func() string { return showOrHide(open(), "Checks") }).KeepFocus()
+		flat(summary, nil)
+		summary.OnClick(a.do(func() {
 			if a.checksOpen == nil {
 				a.checksOpen = map[string]bool{}
 			}
-			a.checksOpen[pr.URL] = !open
-		})
+			a.checksOpen[pr.URL] = !open()
+		}))
 		summary.Children(func() {
-			ui.Row(c).FillWidth().Gap(t.Space(2)).AlignItems(ui.Center).Children(func() {
-				checkMark(c, state, 14)
-				ui.Text(c, checksSummary(pr)).FontWeight(600).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-				chevron := chevronIcon.show(c, 10).Shrink(0).TextColor(t.TextMuted)
-				if !open {
-					chevron.Rotate(-90)
-				}
+			ui.Row().Style(style.Width(style.Fill), style.Gap(sp(2)), style.Align(style.Center)).Children(func() {
+				checkMark(state, 14)
+				ui.Text(checksSummary(pr)).Style(style.FontWeight(600), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+				chevronIcon.show(10).Style(style.NoShrink(true), style.TextColor(style.Palette.TextMuted), style.Rotate(func() float32 { return foldAngle(!open()) }))
 			})
 		})
-		if !open {
-			return
-		}
-		for i, ch := range pr.Checks {
-			ui.Divider(c)
-			row := ui.ButtonBase(c.Key("check:"+strconv.Itoa(i))).FillWidth().Padding(t.Space(1.25), t.Space(2.5)).
-				Label(ch.Name).Tooltip(checkTooltip(ch)).Disabled(ch.URL == "").KeepFocus()
-			flat(row, t, false)
-			url := ch.URL
-			row.OnClick(func() { services.OpenURL(url) })
-			row.Children(func() {
-				ui.Row(c).FillWidth().Gap(t.Space(2)).AlignItems(ui.Center).Children(func() {
-					checkMark(c, ch.State, 12)
-					ui.Text(c, ch.Name).FontSize(smallSize).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-					if ch.Required {
-						ui.Text(c, "Required").FontSize(smallSize-1).TextColor(t.TextMuted).SingleLine().Shrink(0).
-							Padding(0, t.Space(1)).Radius(t.Space(1)).Background(t.TextMuted.Alpha(0.12))
-					}
-					if ch.Workflow != "" {
-						ui.Text(c, ch.Workflow).FontSize(smallSize).TextColor(t.TextMuted).SingleLine().Ellipsis("…").
-							Grow(1).MinWidth(0)
-					} else {
-						ui.Spacer(c)
-					}
-					ui.Text(c, checkStateLabel(ch.State)).FontSize(smallSize).TextColor(t.TextMuted).SingleLine().Shrink(0)
+		ui.Show(open, func() {
+			for _, ch := range pr.Checks {
+				ui.Divider()
+				row := ui.ButtonBase().Style(style.Width(style.Fill), style.Padding(sp(1.25), sp(2.5))).
+					Label(ch.Name).Tooltip(checkTooltip(ch)).Disabled(ch.URL == "").KeepFocus()
+				flat(row, nil)
+				url := ch.URL
+				row.OnClick(func() { c.OpenURL(url) })
+				row.Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(sp(2)), style.Align(style.Center)).Children(func() {
+						checkMark(ch.State, 12)
+						ui.Text(ch.Name).Style(style.FontSize(smallSize), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+						if ch.Required {
+							ui.Text("Required").Style(style.FontSize(smallSize-1), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true), style.Padding(0, sp(1)), style.Radius(sp(1)), style.Background(style.Palette.TextMuted.Alpha(0.12)))
+						}
+						if ch.Workflow != "" {
+							ui.Text(ch.Workflow).Style(style.FontSize(smallSize), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+						} else {
+							ui.Spacer()
+						}
+						ui.Text(checkStateLabel(ch.State)).Style(style.FontSize(smallSize), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true))
+					})
 				})
-			})
-		}
+			}
+		})
 	})
 }
 
 // checkMark is the mark of where a check stands, as GitHub's: a tick, a
 // cross, a spinner while it runs, or a dash where it was skipped.
-func checkMark(c *ui.Context, s git.CheckState, size float32) {
+func checkMark(s git.CheckState, size float32) {
 	switch s {
 	case git.CheckPending:
-		ui.Spinner(c).Size(size, size).Shrink(0).Label("Running")
+		ui.Spinner().Style(style.Width(size), style.Height(size), style.NoShrink(true)).Label("Running")
 	default:
 		glyph, label := checkStateGlyph(s)
-		glyph.show(c, size).Shrink(0).TextColor(checkTint(c, s)).Role(ui.RoleImage).Label(label)
+		glyph.show(size).Style(style.NoShrink(true), style.TextColor(func() style.Color { return checkTint(s) })).Role(ui.RoleImage).Label(label)
 	}
 }
 
@@ -164,16 +159,16 @@ func checkStateGlyph(s git.CheckState) (glyph, string) {
 	return checkCircleIcon, "Passed"
 }
 
-func checkTint(c *ui.Context, s git.CheckState) ui.Color {
+func checkTint(s git.CheckState) style.Color {
 	switch s {
 	case git.CheckFailed:
-		return system(c, systemRed)
+		return system(systemRed)
 	case git.CheckPending:
-		return system(c, systemOrange)
+		return system(systemOrange)
 	case git.CheckPassed:
-		return system(c, systemGreen)
+		return system(systemGreen)
 	}
-	return c.Theme().TextMuted
+	return style.Palette.TextMuted
 }
 
 func checkStateLabel(s git.CheckState) string {
@@ -218,13 +213,13 @@ func checksSummary(pr *git.BranchPull) string {
 
 // checksBadge is the mark of the checks of the branch's pull request on
 // the row of its changes in the history: a tick, a cross or a dot.
-func checksBadge(c *ui.Context, pr *git.BranchPull) (ui.SourceListBadge, bool) {
+func checksBadge(pr *git.BranchPull) (ui.SourceListBadge, bool) {
 	s, ok := pr.ChecksState()
 	if !ok || pr.State != "OPEN" {
 		return ui.SourceListBadge{}, false
 	}
 	text := map[git.CheckState]string{git.CheckFailed: "✕", git.CheckPending: "●", git.CheckPassed: "✓"}[s]
-	return ui.SourceListBadge{Text: text, Color: checkTint(c, s), Bold: true}, true
+	return ui.SourceListBadge{Text: text, Color: checkTint(s), Bold: true}, true
 }
 
 func pullStateLabel(pr *git.BranchPull) string {
@@ -239,14 +234,14 @@ func pullStateLabel(pr *git.BranchPull) string {
 
 // pullTint is the color of the pull request's state, as GitHub's: green
 // open, gray a draft, purple merged.
-func pullTint(c *ui.Context, pr *git.BranchPull) ui.Color {
+func pullTint(pr *git.BranchPull) style.Color {
 	switch {
 	case pr.State == "MERGED":
-		return system(c, systemPurple)
+		return system(systemPurple)
 	case pr.Draft:
-		return c.Theme().TextMuted
+		return style.Palette.TextMuted
 	}
-	return system(c, systemGreen)
+	return system(systemGreen)
 }
 
 func reviewLabel(decision string) string {
@@ -261,21 +256,19 @@ func reviewLabel(decision string) string {
 	return ""
 }
 
-func reviewTint(c *ui.Context, decision string) ui.Color {
+func reviewTint(decision string) style.Color {
 	switch decision {
 	case "APPROVED":
-		return system(c, systemGreen)
+		return system(systemGreen)
 	case "CHANGES_REQUESTED":
-		return system(c, systemRed)
+		return system(systemRed)
 	}
-	return c.Theme().TextMuted
+	return style.Palette.TextMuted
 }
 
 // pullCapsule is a label in a capsule of its color, as GitHub's state.
-func pullCapsule(c *ui.Context, label string, tint ui.Color) {
-	t := c.Theme()
-	ui.Text(c, label).FontSize(smallSize).FontWeight(600).TextColor(tint).SingleLine().Shrink(0).
-		Padding(t.Space(0.25), t.Space(2)).Radius(999).Background(tint.Alpha(0.14))
+func pullCapsule(label string, tint func() style.Color) {
+	ui.Text(label).Style(style.FontSize(smallSize), style.FontWeight(600), style.TextColor(tint), style.SingleLine(true), style.NoShrink(true), style.Padding(sp(0.25), sp(2)), style.Radius(999), style.Background(func() style.Color { return tint().Alpha(0.14) }))
 }
 
 // mergeLevel is how a pull request's merging stands, as the color of
@@ -370,29 +363,36 @@ func isAre(n int, rest string) string {
 
 // mergeBox is the merge status as GitHub's merge box shows it: its mark
 // and headline, over what holds it back.
-func mergeBox(c *ui.Context, m mergeStatus) {
-	t := c.Theme()
-	tint := map[mergeLevel]ui.Color{mergeReady: system(c, systemGreen), mergeWarning: system(c, systemOrange),
-		mergeBlocked: system(c, systemRed), mergeChecking: t.TextMuted}[m.level]
-	ui.Column(c).FillWidth().Gap(t.Space(1)).Padding(t.Space(1.5), t.Space(2.5)).Radius(8).
-		Border(1, tint.Alpha(0.35)).Background(tint.Alpha(0.06)).Role(ui.RoleGroup).Label("Merge Status").Children(func() {
-		ui.Row(c).FillWidth().Gap(t.Space(2)).AlignItems(ui.Center).Children(func() {
+func mergeBox(m mergeStatus) {
+	tint := func() style.Color {
+		switch m.level {
+		case mergeReady:
+			return system(systemGreen)
+		case mergeWarning:
+			return system(systemOrange)
+		case mergeBlocked:
+			return system(systemRed)
+		}
+		return style.Palette.TextMuted
+	}
+	ui.Column().Style(style.Width(style.Fill), style.Gap(sp(1)), style.Padding(sp(1.5), sp(2.5)), style.Radius(8), style.BorderWidth(1), style.BorderColor(func() style.Color { return tint().Alpha(0.35) }), style.Background(func() style.Color { return tint().Alpha(0.06) })).Role(ui.RoleGroup).Label("Merge Status").Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(sp(2)), style.Align(style.Center)).Children(func() {
 			switch m.level {
 			case mergeChecking:
-				ui.Spinner(c).Size(14, 14).Shrink(0).Label("Checking")
+				ui.Spinner().Style(style.Width(14), style.Height(14), style.NoShrink(true)).Label("Checking")
 			case mergeReady:
-				checkCircleIcon.show(c, 14).Shrink(0).TextColor(tint)
+				checkCircleIcon.show(14).Style(style.NoShrink(true), style.TextColor(tint))
 			case mergeWarning:
-				warningIcon.show(c, 14).Shrink(0).TextColor(tint)
+				warningIcon.show(14).Style(style.NoShrink(true), style.TextColor(tint))
 			default:
-				crossCircleIcon.show(c, 14).Shrink(0).TextColor(tint)
+				crossCircleIcon.show(14).Style(style.NoShrink(true), style.TextColor(tint))
 			}
-			ui.Text(c, m.headline).FontWeight(600).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(m.headline)
+			ui.Text(m.headline).Style(style.FontWeight(600), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(m.headline)
 		})
-		for i, r := range m.reasons {
-			ui.Row(c).Key(i).FillWidth().Gap(t.Space(2)).AlignItems(ui.Start).Padding(0, 0, 0, 14+t.Space(2)).Children(func() {
-				ui.Text(c, "•").FontSize(smallSize).TextColor(t.TextMuted).Shrink(0)
-				ui.Text(c, r).FontSize(smallSize).TextColor(t.Text).Grow(1).MinWidth(0).Selectable()
+		for _, r := range m.reasons {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(sp(2)), style.Align(style.Start), style.Padding(0, 0, 0, 14+sp(2))).Children(func() {
+				ui.Text("•").Style(style.FontSize(smallSize), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+				ui.Text(r).Style(style.FontSize(smallSize), style.TextColor(style.Palette.Text), style.Grow(1), style.MinWidth(0)).Selectable()
 			})
 		}
 	})

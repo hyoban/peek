@@ -74,8 +74,8 @@ func TestPanelsToggle(t *testing.T) {
 	}
 	// The column slides out, as Xcode's inspector does.
 	tt.Advance(100 * time.Millisecond)
-	if a.showHistory || a.historyShown <= 0 || a.historyShown >= 1 || !tt.HasText("1 commit") {
-		t.Errorf("history not sliding out after toggling it off, shown %v, texts %q", a.historyShown, tt.Texts())
+	if a.showHistory || a.historyShown.Get() <= 0 || a.historyShown.Get() >= 1 || !tt.HasText("1 commit") {
+		t.Errorf("history not sliding out after toggling it off, shown %v, texts %q", a.historyShown.Get(), tt.Texts())
 	}
 	settle(tt)
 	if tt.HasText("1 commit") {
@@ -93,8 +93,11 @@ func TestPanelsToggle(t *testing.T) {
 	}
 }
 
+// chosenRow is the row of the tree's item chosen, -1 for none.
+func chosenRow(t *pathTree) int { return slices.Index(t.rows(), t.chosen()) }
+
 func TestFold(t *testing.T) {
-	var tree pathTree
+	tree := newPathTree()
 	tree.set(fold([]string{"src/b.go", "README.md", "src/ui/a.go"}))
 	if got := tree.dirs[""]; len(got) != 2 || got[0] != "src" || got[1] != "README.md" {
 		t.Errorf("roots %q, want [src README.md]", got)
@@ -112,20 +115,19 @@ func TestFold(t *testing.T) {
 func TestReplaceTree(t *testing.T) {
 	tree := newPathTree()
 	tree.set(fold([]string{"a/one.go", "b/two.go", "main.go"}))
-	tt := ui.NewTester(func(c *ui.Context) {
-		tree.view(c, "Files", func(string) ui.SourceListItem { return ui.SourceListItem{} })
+	tt := ui.NewTester(func() {
+		tree.view("Files", func(string) ui.SourceListItem { return ui.SourceListItem{} })
 	}, 400, 400)
-	tree.state.Open.Add("a")
+	tree.open.Add("a")
 	tree.show("b/two.go")
 	tt.Frame()
-	tree.sync()
 	tree.replace(fold([]string{"a/one.go", "a/zero.go", "b/two.go", "main.go"}))
-	if !tree.state.Open.Has("a") || !tree.state.Open.Has("b") || tree.row != 4 {
-		t.Fatalf("after replace: open %v, row %d", slices.Collect(tree.state.Open.All()), tree.row)
+	if !tree.open.Has("a") || !tree.open.Has("b") || chosenRow(&tree) != 4 {
+		t.Fatalf("after replace: open %v, row %d", tree.open.PeekKeys(), chosenRow(&tree))
 	}
 	tt.Frame()
 	if got := tree.chosen(); got != "b/two.go" {
-		t.Errorf("the outline's row %d holds %q, want b/two.go", tree.row, got)
+		t.Errorf("the outline's row %d holds %q, want b/two.go", chosenRow(&tree), got)
 	}
 }
 
@@ -134,32 +136,31 @@ func TestReplaceTree(t *testing.T) {
 func TestShowChoosesAtOnce(t *testing.T) {
 	tree := newPathTree()
 	tree.set(fold([]string{"a/one.go", "b/two.go", "main.go"}))
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
 		tree.applyFilter()
-		tree.view(c, "Files", func(string) ui.SourceListItem { return ui.SourceListItem{} })
+		tree.view("Files", func(string) ui.SourceListItem { return ui.SourceListItem{} })
 	}, 400, 400)
 	tt.Frame()
 	tree.show("b/two.go")
-	if tree.row != 2 {
-		t.Errorf("show chose row %d, want 2 before the pass", tree.row)
+	if chosenRow(&tree) != 2 {
+		t.Errorf("show chose row %d, want 2 before the pass", chosenRow(&tree))
 	}
 	tt.Frame()
-	tree.filter = "two"
+	tree.filter.Set("two")
 	tt.Frame()
-	tree.sync()
-	tree.filter = ""
+	tree.filter.Set("")
 	tree.applyFilter()
-	if tree.row != 2 {
-		t.Errorf("clearing the filter chose row %d, want 2 before the pass", tree.row)
+	if chosenRow(&tree) != 2 {
+		t.Errorf("clearing the filter chose row %d, want 2 before the pass", chosenRow(&tree))
 	}
 	tt.Frame()
 	if got := tree.chosen(); got != "b/two.go" {
-		t.Errorf("the outline's row %d holds %q, want b/two.go", tree.row, got)
+		t.Errorf("the outline's row %d holds %q, want b/two.go", chosenRow(&tree), got)
 	}
 }
 
 func TestCompactFolders(t *testing.T) {
-	var tree pathTree
+	tree := newPathTree()
 	tree.set(fold([]string{
 		"apps/android/app/src/main/kotlin/cc/x/data/Api.kt",
 		"apps/android/app/src/main/kotlin/cc/x/ui/Screen.kt",
@@ -182,8 +183,8 @@ func TestCompactFolders(t *testing.T) {
 		t.Error("has should list files alone")
 	}
 	tree.show(deep + "/ui/Screen.kt")
-	if !tree.state.Open.Has("apps/android") || !tree.state.Open.Has(deep) || !tree.state.Open.Has(deep+"/ui") {
-		t.Errorf("show opened %v, want every folder above the file", slices.Collect(tree.state.Open.All()))
+	if !tree.open.Has("apps/android") || !tree.open.Has(deep) || !tree.open.Has(deep+"/ui") {
+		t.Errorf("show opened %v, want every folder above the file", tree.open.PeekKeys())
 	}
 }
 
@@ -193,10 +194,10 @@ func TestHistoryResize(t *testing.T) {
 	a, tt := testApp(t, testutil.Repo(t), nil)
 	settle(tt)
 	x := float32(1200) - a.historyWidth - 0.5 // the divider, a DIP wide
-	tt.Press(x, 400)
-	tt.Move(x-50, 400)
-	tt.Move(x-100, 400)
-	tt.Release(x-100, 400)
+	tt.Press(ui.Point{X: x, Y: 400}, 0)
+	tt.MoveTo(ui.Point{X: x - 50, Y: 400})
+	tt.MoveTo(ui.Point{X: x - 100, Y: 400})
+	tt.Release(ui.Point{X: x - 100, Y: 400})
 	tt.Frame()
 	if a.historyWidth < 440 || a.historyWidth > 480 {
 		t.Errorf("history width %v after dragging 100 to the left, want about 460", a.historyWidth)
@@ -238,10 +239,10 @@ func TestGrouped(t *testing.T) {
 		t.Errorf("path of Docs' fileicons %q", got)
 	}
 
-	tree.state.Open.Clear()
+	tree.open.Clear()
 	tree.show("src/__tests__/app.tsx")
-	if !tree.state.Open.Has(groupPrefix+"Tests") || !tree.state.Open.Has(groupPrefix+"Tests/src/__tests__") {
-		t.Errorf("open %v after showing a test", slices.Collect(tree.state.Open.All()))
+	if !tree.open.Has(groupPrefix+"Tests") || !tree.open.Has(groupPrefix+"Tests/src/__tests__") {
+		t.Errorf("open %v after showing a test", tree.open.PeekKeys())
 	}
 
 	// Files of one kind take no group.
@@ -263,12 +264,12 @@ func TestColumnsCollapse(t *testing.T) {
 	if !a.showTree || !a.showHistory {
 		t.Fatal("columns hidden in a wide window")
 	}
-	tt.SetSize(900, 800)
+	tt.Resize(900, 800)
 	tt.Frame()
 	if !a.showTree || a.showHistory {
 		t.Fatalf("tree %v, history %v at 900", a.showTree, a.showHistory)
 	}
-	tt.SetSize(640, 800)
+	tt.Resize(640, 800)
 	tt.Frame()
 	if a.showTree || a.showHistory || !tt.HasText("Ship") {
 		t.Fatalf("tree %v, history %v at 640, texts %q", a.showTree, a.showHistory, tt.Texts())
@@ -280,7 +281,7 @@ func TestColumnsCollapse(t *testing.T) {
 	if !a.showTree {
 		t.Fatal("the sidebar shown did not stay")
 	}
-	tt.SetSize(1300, 800)
+	tt.Resize(1300, 800)
 	tt.Frame()
 	if !a.showTree || !a.showHistory {
 		t.Fatalf("tree %v, history %v after widening", a.showTree, a.showHistory)
@@ -299,6 +300,7 @@ func TestCommitMessageShows(t *testing.T) {
 		t.Fatal("a message shown for the work tree")
 	}
 	a.commitRow = 1
+	a.changed()
 	settle(tt)
 	cm, _ := a.current()
 	if cm.Subject != "Add the docs" || !tt.HasText("Explain why the docs moved.") || !tt.HasText(cm.Short) || !tt.HasText("Ada") {

@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
+	"peek/internal/definition"
 	"peek/internal/git"
 	"peek/internal/review"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -26,34 +29,63 @@ func (a *app) diffLayout() editor.DiffLayout {
 
 // layoutButton switches the diffs between side by side and one over the
 // other, its icon the layout a click shows.
-func (a *app) layoutButton(c *ui.Context) {
-	label, svg := "Show Side by Side", splitIcon
-	if a.split {
-		label, svg = "Show Unified", unifiedIcon
+func (a *app) layoutButton() {
+	label := on(a, func() string {
+		if a.split {
+			return "Show Unified"
+		}
+		return "Show Side by Side"
+	})
+	ui.Button("").Style(style.NoShrink(true)).Label(label).Tooltip(label).Children(func() {
+		a.when(func() bool { return a.split }, func() { unifiedIcon.show(16) }, func() { splitIcon.show(16) })
+	}).OnClick(a.do(func() { a.split = !a.split }))
+}
+
+// followDiff keeps the options of a file's diff that shows as the window
+// has them (configure).
+func (a *app) followDiff(d *fileDiff) {
+	c := ui.Current()
+	type state struct {
+		rev   int
+		theme *editor.Theme
+		width float32
 	}
-	ui.Button(c.Key("layout"), "").Shrink(0).Label(label).Tooltip(label).
-		Children(func() { svg.show(c, 16) }).OnClick(func() { a.split = !a.split })
+	ui.Watch(func() state {
+		return state{a.rev.Get(), codeTheme(a.prefs().CodeTheme, c.Theme().Dark), a.diffWidth()}
+	}, func(s, _ state) {
+		if d.state != nil {
+			a.configure(d, s.theme, s.width)
+		}
+	})
 }
 
 // configure sets the options of a file's diff that follow the window: its
-// layout, the lines selected by their numbers, the comments asked for at
-// the gutter, and what shows under lines.
-func (a *app) configure(c *ui.Context, d *fileDiff) {
+// theme and its layout, the lines selected by their numbers, the comments
+// asked for at the gutter, and what shows under lines, in a column width
+// wide.
+func (a *app) configure(d *fileDiff, theme *editor.Theme, width float32) {
 	st := d.state
-	st.Layout = a.diffLayout()
-	st.PinnedTop = diffHeaderHeight
-	st.Theme = codeTheme(a.prefs().CodeTheme, c.Theme().Dark)
-	// A patch's lines are not numbered as the file's, for references.
-	st.LineSelection = !d.patch
-	st.OnGutterButton = nil
-	if !d.patch {
-		st.OnGutterButton = func(r editor.DiffLineRange) { a.addComment(d, r) }
-	}
+	layout, selects := a.diffLayout(), !d.patch // a patch's lines are not numbered as the file's, for references
+	changed := st.Layout != layout || st.Theme != theme || st.LineSelection != selects || st.PinnedTop != diffHeaderHeight
+	st.Layout, st.Theme, st.LineSelection, st.PinnedTop = layout, theme, selects, diffHeaderHeight
 	if st.RenderAnnotation == nil {
-		st.RenderAnnotation = func(c *ui.Context, an editor.DiffAnnotation) { a.annotation(c, d, an) }
+		st.RenderAnnotation = func(an editor.DiffAnnotation) { a.annotation(d, an) }
+		st.OnLineSelection = func(editor.DiffLineRange) { a.changed() }
+		if !d.patch {
+			st.OnGutterButton = func(r editor.DiffLineRange) {
+				a.addComment(d, r)
+				a.changed()
+			}
+		}
+		changed = true
 	}
 	a.checkDiffDependencies(d)
-	a.annotate(c, d)
+	if annotations := a.annotations(d, width); !slices.Equal(annotations, st.Annotations) {
+		st.Annotations, changed = annotations, true
+	}
+	if changed {
+		st.Refresh()
+	}
 }
 
 // changeMark is a change of the diffs, the hunk of a file's, as Next and
@@ -61,10 +93,10 @@ func (a *app) configure(c *ui.Context, d *fileDiff) {
 type changeMark struct {
 	file string
 	hunk int // in the file's Hunks; lastHunk for its last, once it loads
-	// reveal scrolls it into view once its diff shows, not before the
-	// frame after, so that a scroll to its file comes first.
+	// reveal scrolls it into view once its diff shows, and n counts the
+	// changes gone to.
 	reveal bool
-	after  int
+	n      int
 }
 
 const lastHunk = -2
@@ -138,13 +170,13 @@ func (a *app) markChange(i, h int) {
 			h = lastHunk
 		}
 	}
-	a.change = changeMark{file: d.change.Path, hunk: h, reveal: true, after: a.frames + 1}
+	a.change = changeMark{file: d.change.Path, hunk: h, reveal: true, n: a.change.n + 1}
 	a.file = d.change.Path
 	a.changeTree.show(d.change.Path)
-	first, last := a.diffList.Visible()
-	if d.state == nil || headerRow(i) < first || headerRow(i)+1 > last {
+	first, last := a.visibleRows()
+	if body := headerRow(i) + 1; d.state == nil || body < first || body >= last {
 		a.scrollTarget = i
-		a.diffList.ScrollTo(headerRow(i), ui.Start)
+		a.scrollDiffs(headerRow(i))
 	}
 	if d.state == nil && hunkCount(d) >= 0 {
 		a.change.reveal = false // a file without lines: its header is the change
@@ -153,20 +185,27 @@ func (a *app) markChange(i, h int) {
 
 // revealKey keys the annotation that scrolls the change gone to into
 // view, findingKey a finding of the review's, commentKey a comment and
-// dependencyKey what npmx found of a dependency.
+// dependencyKey what npmx found of a dependency: each tells what its
+// annotation shows, which shows anew as it changes.
 type (
-	revealKey     struct{}
-	findingKey    int
-	commentKey    int
-	dependencyKey int
+	revealKey  struct{ n int }
+	findingKey struct {
+		i int
+		f review.Finding
+	}
+	commentKey    struct{ cm *comment }
+	dependencyKey struct {
+		i        int
+		severity definition.Severity
+		message  string
+	}
 )
 
-// revealAnnotation is the annotation over the change gone to, in the
-// frame it comes into view, where its diff shows: under the line before
-// it, the change at the top of the file being under the file's header.
+// revealAnnotation is the annotation over the change gone to, where its
+// diff shows: under the line before it, the change at the top of the file being under the file's header.
 func (a *app) revealAnnotation(d *fileDiff) (editor.DiffAnnotation, bool) {
 	m := &a.change
-	if !m.reveal || m.file != d.change.Path || a.frames < m.after || d.state == nil {
+	if m.n == 0 || m.file != d.change.Path || d.state == nil {
 		return editor.DiffAnnotation{}, false
 	}
 	hunks := d.state.Hunks()
@@ -174,26 +213,28 @@ func (a *app) revealAnnotation(d *fileDiff) (editor.DiffAnnotation, bool) {
 		m.hunk = len(hunks) - 1
 	}
 	if m.hunk < 0 || hunks[m.hunk].NewStart == 0 {
-		m.reveal = false
-		if i := a.diffIndex(d.change.Path); i >= 0 {
-			a.diffList.ScrollTo(headerRow(i), ui.Start)
+		if m.reveal {
+			m.reveal = false
+			if i := a.diffIndex(d.change.Path); i >= 0 {
+				a.scrollDiffs(headerRow(i))
+			}
 		}
 		return editor.DiffAnnotation{}, false
 	}
-	return editor.DiffAnnotation{Side: editor.DiffNew, Line: hunks[m.hunk].NewStart - 1, Key: revealKey{}}, true
+	return editor.DiffAnnotation{Side: editor.DiffNew, Line: hunks[m.hunk].NewStart - 1, Key: revealKey{m.n}}, true
 }
 
 // changeButtons go to the previous and the next change, as Xcode's
 // arrows of its comparison do.
-func (a *app) changeButtons(c *ui.Context) {
+func (a *app) changeButtons() {
 	for _, b := range []struct {
-		key, label string
-		step       int
-		angle      float32
-	}{{"previous-change", "Previous Change", -1, 180}, {"next-change", "Next Change", 1, 0}} {
-		ui.Button(c.Key(b.key), "").Shrink(0).Label(b.label).Tooltip(b.label).Children(func() {
-			chevronIcon.show(c, 12).Rotate(b.angle)
-		}).OnClick(func() { a.goChange(b.step) })
+		label string
+		step  int
+		angle float32
+	}{{"Previous Change", -1, 180}, {"Next Change", 1, 0}} {
+		ui.Button("").Style(style.NoShrink(true)).Label(b.label).Tooltip(b.label).Children(func() {
+			chevronIcon.show(12).Style(style.Rotate(b.angle))
+		}).OnClick(a.do(func() { a.goChange(b.step) }))
 	}
 }
 
@@ -231,47 +272,46 @@ func lineLink(github, hash string, ch git.Change, r editor.DiffLineRange) string
 
 // linesButton is the lines selected by their numbers in the file's
 // header, which a click copies a reference to.
-func (a *app) linesButton(c *ui.Context, d *fileDiff, r editor.DiffLineRange) {
-	t := c.Theme()
+func (a *app) linesButton(d *fileDiff, r editor.DiffLineRange) {
+	c := ui.Current()
 	label := fmt.Sprintf("Line %d", r.Start+1)
 	if r.End > r.Start {
 		label = fmt.Sprintf("Lines %d–%d", r.Start+1, r.End+1)
 	}
-	b := ui.ButtonBase(c.Key("lines:"+d.change.Path)).Shrink(0).Padding(t.Space(0.5), t.Space(1.5)).Radius(t.Radius).
-		TextColor(t.Accent).Label("Copy Reference to " + label).Tooltip("Copy Reference to " + label)
-	flat(b, t, false)
-	if b.Clicked() {
-		c.Services().WriteClipboard(lineReference(d.change, r))
+	b := ui.ButtonBase().Style(style.NoShrink(true), style.Padding(sp(0.5), sp(1.5)), style.Radius(radius), style.TextColor(style.Palette.Accent)).Label("Copy Reference to " + label).Tooltip("Copy Reference to " + label)
+	flat(b, nil)
+	b.OnClick(func() {
+		c.WriteClipboard(lineReference(d.change, r))
 		c.Toast("Reference Copied")
-	}
-	b.ContextMenu(func(m *ui.Menu) { a.linesMenu(c, m, d) })
-	b.Children(func() { ui.Text(c, label).FontSize(smallSize).FontWeight(600).SingleLine() })
+	})
+	b.ContextMenu(func(m *ui.Menu) { a.linesMenu(m, d) })
+	b.Children(func() { ui.Text(label).Style(style.FontSize(smallSize), style.FontWeight(600), style.SingleLine(true)) })
 }
 
 // linesMenu is the part of a file's menu about the lines selected by
 // their numbers: a reference to copy, their place on GitHub, a comment.
-func (a *app) linesMenu(c *ui.Context, m *ui.Menu, d *fileDiff) {
+func (a *app) linesMenu(m *ui.Menu, d *fileDiff) {
+	c := ui.Current()
 	if d.state == nil || d.patch {
 		return
 	}
 	r, ok := d.state.SelectedLines()
-	services := c.Services()
-	if m.Item("Copy Reference to Lines").Icon(menuIcon("doc.on.doc")).Disabled(!ok).Chosen() {
-		services.WriteClipboard(lineReference(d.change, r))
+	m.Item("Copy Reference to Lines").Icon(menuIcon("doc.on.doc")).Disabled(!ok).OnClick(func() {
+		c.WriteClipboard(lineReference(d.change, r))
 		c.Toast("Reference Copied")
-	}
+	})
 	cm, _ := a.current()
 	online := ok && a.github != "" && cm.Hash != git.Worktree
-	if m.Item("Copy GitHub Link to Lines").Icon(menuIcon("link")).Disabled(!online).Chosen() {
-		services.WriteClipboard(lineLink(a.github, cm.Hash, d.change, r))
+	m.Item("Copy GitHub Link to Lines").Icon(menuIcon("link")).Disabled(!online).OnClick(func() {
+		c.WriteClipboard(lineLink(a.github, cm.Hash, d.change, r))
 		c.Toast("Link Copied")
-	}
-	if m.Item("Open Lines on GitHub").Icon(menuIcon("safari")).Disabled(!online).Chosen() {
-		services.OpenURL(lineLink(a.github, cm.Hash, d.change, r))
-	}
-	if m.Item("Comment on Lines").Icon(menuIcon("text.bubble")).Disabled(!ok).Chosen() {
+	})
+	m.Item("Open Lines on GitHub").Icon(menuIcon("safari")).Disabled(!online).OnClick(func() {
+		c.OpenURL(lineLink(a.github, cm.Hash, d.change, r))
+	})
+	m.Item("Comment on Lines").Icon(menuIcon("text.bubble")).Disabled(!ok).OnClick(a.do(func() {
 		a.addComment(d, r)
-	}
+	}))
 }
 
 // comment is the user's note on lines of a diff, kept while the app runs,
@@ -321,7 +361,7 @@ func (a *app) hasComments() bool {
 // their lines', those still drafted left out.
 func (a *app) shownComments() (diffs []*fileDiff, comments []*comment) {
 	if !a.hasComments() {
-		return nil, nil // each frame asks, which a walk of every diff would slow
+		return nil, nil // asked at each change, which a walk of every diff would slow
 	}
 	for _, d := range a.diffs {
 		cms := slices.Clone(a.commentsOf(d))
@@ -362,35 +402,36 @@ func (a *app) commentsPrompt() string {
 
 // commentsButton tells how many comments the diffs shown have, and copies
 // them as a prompt.
-func (a *app) commentsButton(c *ui.Context) {
-	_, comments := a.shownComments()
-	if len(comments) == 0 {
-		return
+func (a *app) commentsButton() {
+	number := func() int {
+		_, comments := a.shownComments()
+		return len(comments)
 	}
-	t := c.Theme()
-	label := count(len(comments), "comment")
-	b := ui.ButtonBase(c.Key("comments")).Shrink(0).Padding(t.Space(0.5), t.Space(1.5)).Radius(t.Radius).
-		TextColor(t.TextMuted).Label(label).Tooltip("Copy the comments as a prompt")
-	flat(b, t, false)
-	b.Menu(func(m *ui.Menu) {
-		if m.Item("Copy Comments").Icon(menuIcon("doc.on.doc")).Chosen() {
-			c.Services().WriteClipboard(a.commentsPrompt())
-			c.Toast("Comments Copied")
-		}
-		m.Separator()
-		if m.Item("Delete Comments").Icon(menuIcon("trash")).Chosen() {
-			cm, _ := a.current()
-			for key := range a.comments {
-				if strings.HasPrefix(key, a.entryKey(cm.Hash)+"\x00") {
-					delete(a.comments, key)
+	a.when(func() bool { return number() > 0 }, func() {
+		c := ui.Current()
+		label := on(a, func() string { return count(number(), "comment") })
+		b := ui.ButtonBase().Style(style.NoShrink(true), style.Padding(sp(0.5), sp(1.5)), style.Radius(radius), style.TextColor(style.Palette.TextMuted)).Label(label).Tooltip("Copy the comments as a prompt")
+		flat(b, nil)
+		b.Menu(func(m *ui.Menu) {
+			m.Item("Copy Comments").Icon(menuIcon("doc.on.doc")).OnClick(func() {
+				c.WriteClipboard(a.commentsPrompt())
+				c.Toast("Comments Copied")
+			})
+			m.Separator()
+			m.Item("Delete Comments").Icon(menuIcon("trash")).OnClick(a.do(func() {
+				cm, _ := a.current()
+				for key := range a.comments {
+					if strings.HasPrefix(key, a.entryKey(cm.Hash)+"\x00") {
+						delete(a.comments, key)
+					}
 				}
-			}
-		}
-	})
-	b.Children(func() {
-		ui.Row(c).Gap(t.Space(1)).AlignItems(ui.Center).Children(func() {
-			commentIcon.show(c, 13).Shrink(0)
-			ui.Text(c, label).FontSize(smallSize).SingleLine()
+			}))
+		})
+		b.Children(func() {
+			ui.Row().Style(style.Gap(sp(1)), style.Align(style.Center)).Children(func() {
+				commentIcon.show(13).Style(style.NoShrink(true))
+				ui.Text(label).Style(style.FontSize(smallSize), style.SingleLine(true))
+			})
 		})
 	})
 }
@@ -431,24 +472,23 @@ const (
 // annotationWidth is the width of the text of the annotations of a diff,
 // at most: the diffs' column, less a gutter and the card's insets, half of
 // it side by side.
-func (a *app) annotationWidth() float32 {
-	w := a.diffWidth - 72
+func (a *app) annotationWidth(column float32) float32 {
+	w := column - 72
 	if a.split {
 		w /= 2
 	}
 	return max(w-2*annotationPad-24, 120)
 }
 
-// annotate lists what shows under the lines of the diff: the review's
+// annotations lists what shows under the lines of the diff: the review's
 // findings, what npmx found of the dependencies added, the comments, and
 // what scrolls the change gone to into view.
-func (a *app) annotate(c *ui.Context, d *fileDiff) {
+func (a *app) annotations(d *fileDiff, column float32) []editor.DiffAnnotation {
 	st := d.state
-	st.Annotations = st.Annotations[:0]
-	w := a.annotationWidth()
-	text := func(s string, weight int) float32 {
-		_, h := c.MeasureText(w, ui.Span{Text: s, Size: smallSize, Weight: weight})
-		return h
+	var list []editor.DiffAnnotation
+	w := a.annotationWidth(column)
+	text := func(s string, weight style.Weight) float32 {
+		return ui.ShapeText(s, style.Of(style.FontSize(smallSize), style.FontWeight(weight)), w).Height
 	}
 	card := func(h float32) float32 { return h + 2*annotationMargin + 2*annotationPad }
 	for i, f := range a.findings(d) {
@@ -456,60 +496,59 @@ func (a *app) annotate(c *ui.Context, d *fileDiff) {
 		if line < 0 || line >= st.New.LineCount() {
 			continue
 		}
-		h := card(text(findingTitle(f), 600) + annotationGap + text(f.Body, 0))
-		st.Annotations = append(st.Annotations, editor.DiffAnnotation{Side: editor.DiffNew, Line: line, Height: h, Key: findingKey(i)})
+		h := card(text(findingTitle(f), 600) + annotationGap + text(f.Body, 400))
+		list = append(list, editor.DiffAnnotation{Side: editor.DiffNew, Line: line, Height: h, Key: findingKey{i, f}})
 	}
 	for i, f := range dependencyFindings(d) {
-		h := card(text(f.Message, 0))
-		st.Annotations = append(st.Annotations, editor.DiffAnnotation{Side: editor.DiffNew, Line: f.Range.Start.Line, Height: h, Key: dependencyKey(i)})
+		h := card(text(f.Message, 400))
+		list = append(list, editor.DiffAnnotation{Side: editor.DiffNew, Line: f.Range.Start.Line, Height: h, Key: dependencyKey{i, f.Severity, f.Message}})
 	}
-	for i, cm := range a.commentsOf(d) {
-		h := card(commentBarHeight + annotationGap + text(cm.text, 0))
+	for _, cm := range a.commentsOf(d) {
+		h := card(commentBarHeight + annotationGap + text(cm.text, 400))
 		if cm.editing {
 			h = card(commentInput + annotationPad + commentButtons)
 		}
-		st.Annotations = append(st.Annotations, editor.DiffAnnotation{Side: cm.lines.Side, Line: cm.lines.End, Height: h, Key: commentKey(i)})
+		list = append(list, editor.DiffAnnotation{Side: cm.lines.Side, Line: cm.lines.End, Height: h, Key: commentKey{cm}})
 	}
 	if an, ok := a.revealAnnotation(d); ok {
-		st.Annotations = append(st.Annotations, an)
+		list = append(list, an)
 	}
+	return list
 }
 
 func findingTitle(f review.Finding) string { return fmt.Sprintf("[P%d] %s", f.Priority, f.Title) }
 
 // annotation builds what shows under a line of the diff.
-func (a *app) annotation(c *ui.Context, d *fileDiff, an editor.DiffAnnotation) {
+func (a *app) annotation(d *fileDiff, an editor.DiffAnnotation) {
 	switch k := an.Key.(type) {
 	case revealKey:
 		// A box a little over the change, lined up with the top of the
 		// view, under the pinned header, gliding there as the user steps
 		// from change to change.
-		a.change.reveal = false
-		ui.Box(c.Key("reveal")).Absolute().Left(0).Top(-56).Width(1).Height(1).
-			ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollStart, Animation: &ui.Smooth})
+		box := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(-56), style.Width(1), style.Height(1))
+		if a.change.reveal && k.n == a.change.n {
+			a.change.reveal = false
+			// Once the scroll to its file has come, and the diff has placed
+			// the box at its line.
+			ui.OnCleanup(ui.Current().After(20*time.Millisecond, func() {
+				box.ScrollIntoView(ui.ScrollIntoViewOptions{Align: style.Start, Animation: &ui.Smooth})
+			}))
+		}
 	case findingKey:
-		if fs := a.findings(d); int(k) < len(fs) {
-			findingCard(c, fs[k])
-		}
+		findingCard(k.f)
 	case dependencyKey:
-		if fs := dependencyFindings(d); int(k) < len(fs) {
-			dependencyCard(c, fs[k])
-		}
+		dependencyCard(k.severity, k.message)
 	case commentKey:
-		if cms := a.commentsOf(d); int(k) < len(cms) {
-			a.commentCard(c, d, cms[k])
-		}
+		a.commentCard(d, k.cm)
 	}
 }
 
 // annotationCard is the card of an annotation, a bar of color at its
 // start, as GitHub's review comments sit under their lines.
-func annotationCard(c *ui.Context, bar ui.Color, build func()) {
-	t := c.Theme()
-	ui.Column(c).Fill().Padding(annotationMargin, t.Space(4), annotationMargin, annotationMargin).Children(func() {
-		ui.Column(c).Fill().Gap(annotationGap).Padding(annotationPad, annotationPad, annotationPad, annotationPad+3).
-			Radius(t.Radius).Background(t.Surface).Border(1, t.Border).Children(func() {
-			ui.Box(c).Absolute().Left(0).Top(0).Bottom(0).Width(3).Background(bar)
+func annotationCard[V style.ColorValue](bar V, build func()) {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(annotationMargin, sp(4), annotationMargin, annotationMargin)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(annotationGap), style.Padding(annotationPad, annotationPad, annotationPad, annotationPad+3), style.Radius(radius), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border)).Children(func() {
+			ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Bottom(0), style.Width(3), style.Background(bar))
 			build()
 		})
 	})
@@ -517,67 +556,61 @@ func annotationCard(c *ui.Context, bar ui.Color, build func()) {
 
 // findingCard is a finding of the review under its line, red where it
 // fails the review, orange for a minor one.
-func findingCard(c *ui.Context, f review.Finding) {
-	t := c.Theme()
-	color := system(c, systemOrange)
+func findingCard(f review.Finding) {
+	color := systemOrange
 	if f.Priority < 3 {
-		color = system(c, systemRed)
+		color = systemRed
 	}
-	annotationCard(c, color, func() {
-		ui.Text(c, findingTitle(f)).FontSize(smallSize).FontWeight(600).TextColor(t.Text).Selectable().FillWidth()
-		ui.Text(c, f.Body).FontSize(smallSize).TextColor(t.Text).Selectable().FillWidth()
+	annotationCard(func() style.Color { return system(color) }, func() {
+		ui.Text(findingTitle(f)).Style(style.FontSize(smallSize), style.FontWeight(600), style.TextColor(style.Palette.Text), style.Width(style.Fill)).Selectable()
+		ui.Text(f.Body).Style(style.FontSize(smallSize), style.TextColor(style.Palette.Text), style.Width(style.Fill)).Selectable()
 	})
 }
 
 // commentCard is a comment under its lines: its text, or a field to write
 // it in, Return with Command saving it and Escape leaving it as it was.
-func (a *app) commentCard(c *ui.Context, d *fileDiff, cm *comment) {
-	t := c.Theme()
-	annotationCard(c, t.Accent, func() {
-		if !cm.editing {
-			ui.Row(c).FillWidth().Height(commentBarHeight).AlignItems(ui.Center).Gap(t.Space(1)).Children(func() {
-				ui.Text(c, "Comment").FontSize(smallSize).FontWeight(600).TextColor(t.TextMuted).Grow(1)
-				if ui.Button(c.Key("edit"), "Edit").FontSize(smallSize).Clicked() {
-					cm.editing, cm.draft = true, cm.text
-				}
-				if ui.Button(c.Key("delete"), "Delete").FontSize(smallSize).Clicked() {
-					a.deleteComment(d, cm)
-				}
+func (a *app) commentCard(d *fileDiff, cm *comment) {
+	annotationCard(style.Palette.Accent, func() {
+		a.when(func() bool { return cm.editing }, func() { a.commentField(d, cm) }, func() {
+			ui.Row().Style(style.Width(style.Fill), style.Height(commentBarHeight), style.Align(style.Center), style.Gap(sp(1))).Children(func() {
+				ui.Text("Comment").Style(style.FontSize(smallSize), style.FontWeight(600), style.TextColor(style.Palette.TextMuted), style.Grow(1))
+				ui.Button("Edit").Style(style.FontSize(smallSize)).OnClick(a.do(func() { cm.editing, cm.draft = true, cm.text }))
+				ui.Button("Delete").Style(style.FontSize(smallSize)).OnClick(a.do(func() { a.deleteComment(d, cm) }))
 			})
-			ui.Text(c, cm.text).FontSize(smallSize).TextColor(t.Text).Selectable().FillWidth()
-			return
-		}
-		save := func(text string) {
-			cm.text, cm.editing = strings.TrimSpace(text), false
-			if cm.text == "" {
-				a.deleteComment(d, cm)
-			}
-		}
-		cancel := func() {
-			cm.editing = false
-			if cm.text == "" {
-				a.deleteComment(d, cm)
-			}
-		}
-		ui.TextArea(c.Key("draft"), &cm.draft).FontSize(smallSize).FillWidth().Height(commentInput).
-			Placeholder("Leave a comment").Label("Comment Text").AutoFocus().OnTextKey(func(k ui.TextKey) bool {
-			switch {
-			case k.Key == ui.KeyEnter && k.Mods == ui.Cmd:
-				save(k.Text())
-				return true
-			case k.Key == ui.KeyEscape && k.Mods == 0:
-				cancel()
-				return true
-			}
-			return false
+			ui.Text(on(a, func() string { return cm.text })).Style(style.FontSize(smallSize), style.TextColor(style.Palette.Text), style.Width(style.Fill)).Selectable()
 		})
-		ui.Row(c).FillWidth().Height(commentButtons).Gap(t.Space(2)).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c.Key("cancel"), "Cancel").Clicked() {
-				cancel()
-			}
-			if ui.PrimaryButton(c.Key("save"), "Comment").Disabled(strings.TrimSpace(cm.draft) == "").Clicked() {
-				save(cm.draft)
-			}
-		})
+	})
+}
+
+// commentField is the field a comment is written in.
+func (a *app) commentField(d *fileDiff, cm *comment) {
+	save := func(text string) {
+		cm.text, cm.editing = strings.TrimSpace(text), false
+		if cm.text == "" {
+			a.deleteComment(d, cm)
+		}
+		a.changed()
+	}
+	cancel := func() {
+		cm.editing = false
+		if cm.text == "" {
+			a.deleteComment(d, cm)
+		}
+		a.changed()
+	}
+	ui.TextArea(boundTo(a, &cm.draft)).Placeholder("Leave a comment").OnTextKey(func(k ui.TextKey) bool {
+		switch {
+		case k.Key == ui.KeyEnter && k.Mods == ui.Cmd:
+			save(k.Text())
+			return true
+		case k.Key == ui.KeyEscape && k.Mods == 0:
+			cancel()
+			return true
+		}
+		return false
+	}).Style(style.FontSize(smallSize), style.Width(style.Fill), style.Height(commentInput)).Label("Comment Text").AutoFocus()
+	ui.Row().Style(style.Width(style.Fill), style.Height(commentButtons), style.Gap(sp(2)), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+		ui.Button("Cancel").OnClick(cancel)
+		ui.PrimaryButton("Comment").Disabled(on(a, func() bool { return strings.TrimSpace(cm.draft) == "" })).OnClick(func() { save(cm.draft) })
 	})
 }
