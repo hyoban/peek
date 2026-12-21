@@ -679,7 +679,9 @@ func (a *app) loadDiff(d *fileDiff) {
 			if patch != nil {
 				state.SetPatch(*patch)
 			}
-			state.Stats() // diffs the texts here rather than in a frame
+			// Diffs the texts here rather than in a frame. Not Stats,
+			// which has the effect the UI thread runs follow the texts.
+			state.Prepare()
 		}
 		return func() {
 			d.loading = false
