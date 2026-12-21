@@ -38,4 +38,4 @@ require (
 // view, whose dividers drag and whose sidebars slide, under the content;
 // and keeps a list's glide on course as its rows are measured.
 // Until MyGo does.
-replace github.com/egoist/mygo => github.com/hyoban/mygo v0.7.2-0.20261221083926-930d6eaed73b
+replace github.com/egoist/mygo => github.com/hyoban/mygo v0.7.2-0.20261221094401-54d34a8fba84
